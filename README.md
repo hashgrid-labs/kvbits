@@ -5,8 +5,7 @@
 <h1 align="center">KVBits — The 2KB Token</h1>
 
 <p align="center">
-  <strong>Attending Directly to a Shared Cross-Layer KV Cache</strong><br />
-  <em>Lucian Bicsi · Hashgrid · University of Bucharest</em>
+  <strong>Attending Directly to a Shared Cross-Layer KV Cache</strong>
 </p>
 
 <p align="center">
