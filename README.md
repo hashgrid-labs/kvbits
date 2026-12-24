@@ -1,11 +1,12 @@
 <p align="center">
-  <img src="assets/hero.gif" alt="KVBits — The 2KB Token: Cyclic Sector Sharding" width="100%" />
+  <img src="assets/hero.gif" alt="KVBits: The 2KB Token" width="100%" />
 </p>
 
-<h1 align="center">KVBits — The 2KB Token</h1>
+<h1 align="center">KVBits: The 2KB Token</h1>
 
 <p align="center">
-  <strong>Attending Directly to a Shared Cross-Layer KV Cache</strong>
+  <strong>72× smaller LLM KV caches. Faster than <code>bf16</code> and 99.3% lossless.</strong><br />
+  Up to 64 concurrent 32k contexts on a single 24 GB GPU.
 </p>
 
 <p align="center">
@@ -18,7 +19,7 @@
 
 Long-context LLM inference is bottlenecked by the KV cache. On Qwen3-4B (36 layers), storing one token's keys and values in `bf16` takes **147 KB**, so a 24 GB GPU runs out of memory at just four concurrent 32k-token sequences (and at two on Llama-3.1-8B).
 
-**KVBits** compresses all layers' keys and values of a token **64–72×** into a single shared **2 KB `int4` code** ($r = 4{,}096$ values) and attends to it *directly* in a fused Triton kernel — never unpacking keys or values back to `bf16`. Each layer reads only a 1,536-coordinate cyclic slice (`g=256` global + `b=1,280` local ring-buffer sector), cutting per-layer memory traffic **2.67× below `bf16`** with zero approximation.
+**KVBits** compresses all layers' keys and values of a token **64–72×** into a single shared **2 KB `int4` code** ($r = 4{,}096$ values). A fused Triton kernel attends to it *directly*, never unpacking keys or values back to `bf16`. Each layer reads only a 1,536-coordinate cyclic slice (`g=256` global + `b=1,280` local ring-buffer sector), cutting per-layer memory traffic **2.67× below `bf16`** with zero approximation.
 
 ---
 
@@ -169,4 +170,4 @@ python3 tests/test_decode_kernel.py   # Triton kernel vs fp32 reference across o
 
 ## License
 
-Licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** — see [LICENSE](LICENSE).
+Licensed under the **MIT + NO CLAUDE License (MITNC-1.0)**. See [LICENSE](LICENSE).
