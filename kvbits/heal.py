@@ -22,10 +22,14 @@ import numpy as np
 import torch
 from torch.utils.checkpoint import checkpoint
 
-import codes as cd
-from common import CACHE, DEV, RESULTS, gpu_lock, load_model, save, states, wiki_tokens
+from kvbits import codes as cd
+from kvbits.common import CACHE, DEV, RESULTS, gpu_lock, load_model, save, states, wiki_tokens
+from kvbits.common import HERE as _REPO
+import sys as _sys
+if os.path.join(_REPO, 'scripts') not in _sys.path:
+    _sys.path.insert(0, os.path.join(_REPO, 'scripts'))
 from genrun import CUE, INIT, SEG, SINKS, WINDOW, P, prompts
-from shared import Fixed, Run, Shared
+from kvbits.shared import Fixed, Run, Shared
 
 T, S_POS, LOCK_STEPS, HELD, REPEAT = 8192, 32_768, 40, 100_000, 2048
 OUT = os.path.join(CACHE, "heal")
@@ -63,8 +67,8 @@ def band_indices(slices: list[tuple[int, int, int]], device: torch.device, r: in
 
 def _build_frame(model, tok) -> Shared:  # type: ignore[no-untyped-def]
     """Why: build the whitening frame (L, Li, w, mu, c) directly from the model in ~10s when no shared.py checkpoint exists (e.g., Qwen3-4B)."""
-    import calib as cb
-    from codes import remove_rope_mean
+    from kvbits import calib as cb
+    from kvbits.codes import remove_rope_mean
 
     init_path = os.path.join(CACHE, "shared", f"{INIT}.pt")
     if os.path.exists(init_path):
@@ -509,7 +513,7 @@ def train(steps: int, lr: float, total: int, name: str, rep: int, r: int = 4096,
 def check() -> None:
     """Why: before training: the untrained pair gives what the frozen W's rounded codes give; grouped-head block-sparse attention has the right
     gradient (against a dense mask); the loss falls along its gradient by the predicted amount; one step's memory and time."""
-    import common
+    from kvbits import common
 
     with gpu_lock():
         model, tok = load_model()

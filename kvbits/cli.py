@@ -13,16 +13,19 @@ def _run(script: str, extra: list[str], model: str | None = None) -> int:
     env = os.environ.copy()
     if model:
         env["KVBITS_MODEL"] = model
-    root = os.path.dirname(os.path.abspath(__file__))
-    return subprocess.call([sys.executable, os.path.join(root, script), *extra], env=env)
+    pkg_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_dir = os.path.dirname(pkg_dir)
+    target = os.path.join(pkg_dir, script) if os.path.exists(os.path.join(pkg_dir, script)) else os.path.join(repo_dir, "scripts", script)
+    env["PYTHONPATH"] = repo_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    return subprocess.call([sys.executable, target, *extra], env=env)
 
 
 def cmd_fold(args: argparse.Namespace) -> int:
     os.environ["KVBITS_MODEL"] = args.model
     import torch
     from transformers import AutoConfig
-    import kvbits_cache as kvb
-    from common import CACHE, MODEL
+    import kvbits as kvb
+    from kvbits.common import CACHE, MODEL
 
     cfg = AutoConfig.from_pretrained(MODEL)
     sh_path = args.shared or os.path.join(CACHE, "heal", "frame.pt")
@@ -41,8 +44,8 @@ def cmd_generate(args: argparse.Namespace) -> int:
     os.environ["KVBITS_MODEL"] = args.model
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
-    import kvbits_cache as kvb
-    from common import CACHE, DEV, MODEL
+    import kvbits as kvb
+    from kvbits.common import CACHE, DEV, MODEL
 
     kvb.register_attention()
     codec_path = args.codec or os.path.join(CACHE, "heal", f"{args.pair}_folded.pt")

@@ -1,4 +1,4 @@
-"""CPU unit test for kvbits_cache.py: verifies drop-in Hugging Face model.generate() with KVBitsCache,
+"""CPU unit test for kvbits.py: verifies drop-in Hugging Face model.generate() with KVBitsCache,
 folded encoder/decoder equivalence, band-sharded codecs, and Checkpoint save/load roundtrip."""
 
 import os
@@ -7,8 +7,8 @@ import tempfile
 import torch
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
-import kvbits_cache as kvb
-from decode_kernel import Layer
+import kvbits as kvb
+from kvbits.decode_kernel import Layer
 
 
 def _make_dummy_codec(cfg: Qwen3Config, r: int, r_layer: int, g: int) -> kvb.Codec:
@@ -75,8 +75,8 @@ def test_hf_generate_dense_and_band() -> None:
 
 def test_folded_encoder_exactness() -> None:
     """Verify folding L * w into E_f and -c @ E into e_bias equals unfolded (layer_target - c) @ E."""
-    import codes as cd
-    from shared import Shared
+    from kvbits import codes as cd
+    from kvbits.shared import Shared
 
     torch.manual_seed(7)
     L, H, d, r, rl, g = 4, 2, 16, 256, 128, 64

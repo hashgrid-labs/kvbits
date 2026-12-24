@@ -29,21 +29,7 @@ Homepage = "https://github.com/hashgrid-labs/kvbits"
 Repository = "https://github.com/hashgrid-labs/kvbits"
 
 [project.scripts]
-kvbits = "kvbits_cli:main"
+kvbits = "kvbits.cli:main"
 
-[tool.setuptools]
-py-modules = [
-    "kvbits_cli",
-    "kvbits_cache",
-    "decode_kernel",
-    "heal",
-    "codes",
-    "common",
-    "calib",
-    "shared",
-    "eval_suite",
-    "eval_longbench",
-    "bench_batch",
-    "bench_decode",
-    "genrun",
-]
+[tool.setuptools.packages.find]
+include = ["kvbits*"]

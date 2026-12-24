@@ -9,9 +9,9 @@ import sys
 import torch
 
 os.environ.setdefault("KVBITS_MODEL", "Qwen3-0.6B-Base")
-from common import CACHE, DEV, gpu_lock  # noqa: E402
-from decode_kernel import Decoder, layers, pack, reference  # noqa: E402
-from shared import Shared  # noqa: E402
+from kvbits.common import CACHE, DEV, gpu_lock  # noqa: E402
+from kvbits.decode_kernel import Decoder, layers, pack, reference  # noqa: E402
+from kvbits.shared import Shared  # noqa: E402
 
 NAME = sys.argv[1] if len(sys.argv) > 1 else "online_v4096_calib425984x32768p2_doc8192_decay1_frozen426k_warm"
 
@@ -51,7 +51,7 @@ def _run() -> None:
         worst = max(worst, err if math.isfinite(err) else math.inf)
         print(f"S {S:6d} flat     rel err {err:.2e}")
     # why: also verify global + layer-band sharded decode (r_layer=1536, g=256 out of r=4096) against reference()
-    from heal import band_indices, band_slices
+    from kvbits.heal import band_indices, band_slices
 
     S_b = 4096
     slices = band_slices(len(sh.L), r, 1536, 256)

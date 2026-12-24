@@ -26,8 +26,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-import codes as cd
-from common import CACHE, HERE, RESULTS, gpu_lock, load_model, save, states, wiki_tokens
+from kvbits import codes as cd
+from kvbits.common import CACHE, HERE, RESULTS, gpu_lock, load_model, save, states, wiki_tokens
 
 INIT = "online_v4096_calib425984x32768p2_doc8192_decay1_frozen426k_warm"
 W_FIT = ("frozen W " + INIT + ": 2 warm passes over wikitext-train [0, 425,984), never updated, never saw arXiv; rounded once to fp16")
@@ -109,8 +109,8 @@ class Codebook:
     trained pair's encoder is its E, in fp16 with one scale per layer, and a rounding."""
 
     def __init__(self, device: torch.device) -> None:
-        from decode_kernel import Layer, layers
-        from shared import Shared
+        from kvbits.decode_kernel import Layer, layers
+        from kvbits.shared import Shared
 
         raw = torch.load(os.path.join(CACHE, "shared", f"{INIT}.pt"), map_location="cpu", weights_only=False)
         sh = Shared(**{f.name: raw[f.name] for f in dataclasses.fields(Shared) if f.name in raw})
@@ -123,7 +123,7 @@ class Codebook:
         self.W_enc: list[tuple[torch.Tensor, torch.Tensor]] = []
         D_list, slices = None, None
         if PAIR:
-            import heal
+            from kvbits import heal
 
             f = torch.load(pair_path(), map_location="cpu")
             D_list = f["D"]
@@ -135,7 +135,7 @@ class Codebook:
             self.idx = heal.band_indices(slices, device, r=self.r)
             self.E = [((x / x.abs().max()).half().to(device), float(x.abs().max())) for x in f["E"]]
         else:
-            from decode_kernel import halves
+            from kvbits.decode_kernel import halves
             D = sh.H * sh.d
             self.W_enc = [(halves(sh.W[:, slice(2 * l * D, (2 * l + 1) * D)]).to(device),
                            halves(sh.W[:, slice((2 * l + 1) * D, (2 * l + 2) * D)]).to(device)) for l in range(len(sh.L))]
@@ -191,7 +191,7 @@ class Codes(Ring):
     outside untouched, which isolates the loop from the closed loop."""
 
     def __init__(self, book: Codebook, H: int, d: int, Hq: int, device: torch.device) -> None:
-        from decode_kernel import Decoder
+        from kvbits.decode_kernel import Decoder
 
         super().__init__(len(book.layers), H, d, device)
         self.book = book
@@ -200,7 +200,7 @@ class Codes(Ring):
         self.frozen_codes = False
 
     def write(self, t: int) -> None:
-        from decode_kernel import pack
+        from kvbits.decode_kernel import pack
 
         if self.frozen_codes:
             return
@@ -279,7 +279,7 @@ def prefill(model, ids: torch.Tensor, arms: list[Arm], book: Codebook | None) ->
         for s in st:
             s.capture = None
     if h is not None and book is not None:
-        from decode_kernel import pack
+        from kvbits.decode_kernel import pack
 
         for i in range(0, n, 4096):
             Zp = pack(book.encode(h[i : i + 4096]))
@@ -341,7 +341,7 @@ def similarity(out: list[int], gold: list[int]) -> float:
 def prompts(tok, split: str) -> list[dict[str, object]]:  # type: ignore[no-untyped-def]
     """Why: wikitext-validation filler with three arXiv spans planted at three of the ten depths, three more spans to read afterwards, and the
     filler's next tokens. Spans have no newline (each lies inside one title or abstract) and never overlap within a prompt."""
-    from common import arxiv_tokens
+    from kvbits.common import arxiv_tokens
 
     sp = SPLITS[split]
     src, filler = arxiv_tokens(tok, max(2_800_000, sp["hi"])), wiki_tokens("validation", tok)
@@ -556,7 +556,7 @@ def readout(split: str, names: list[str], tail: int) -> dict[str, object]:
     if split in SCORED:
         from transformers import AutoTokenizer
 
-        from common import MODEL
+        from kvbits.common import MODEL
 
         tok = AutoTokenizer.from_pretrained(MODEL)
         with open(os.path.join(RESULTS, f"genrun_texts{tag()}.md"), "w") as f:
@@ -669,8 +669,8 @@ def gate() -> None:
     """Why: the checks between the kernel test and the scored run, on DEV prompts only. P3 the encoder (blocks of 16 against the batch; the
     fp16 W against the original), P4 the kernel inside the model (real queries and codes against attention over decoded keys and values),
     P5 the loop against the existing one-pass simulation, with codes given from outside, then the closed loop's extra loss (written down only)."""
-    from decode_kernel import pack, reference
-    from shared import Run, Shared
+    from kvbits.decode_kernel import pack, reference
+    from kvbits.shared import Run, Shared
 
     res: dict[str, object] = {"W": fit_of()}
     with gpu_lock():
@@ -680,7 +680,7 @@ def gate() -> None:
         full = Shared.load(os.path.join(CACHE, "shared", f"{INIT}.pt"))
         if PAIR:
             # why: the same one-pass simulation, from the unrounded pair: E writes (Shared's own field and search replaced), D is read as W
-            import heal
+            from kvbits import heal
 
             pair = heal.Pair.load(PAIR)
             if pair.r_layer < pair.r:

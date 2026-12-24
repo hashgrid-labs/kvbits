@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 
-from common import CACHE, DEV, Stop, rope_at, states
+from kvbits.common import CACHE, DEV, Stop, rope_at, states
 
 MAX_POS = 2048
 

@@ -1,15 +1,25 @@
-# KVBits — The 2KB Token
+<p align="center">
+  <img src="assets/hero.gif" alt="KVBits — The 2KB Token: Cyclic Sector Sharding" width="100%" />
+</p>
 
-**Attending Directly to a Shared Cross-Layer KV Cache**
+<h1 align="center">KVBits — The 2KB Token</h1>
 
-*Lucian Bicsi · Hashgrid · University of Bucharest*
+<p align="center">
+  <strong>Attending Directly to a Shared Cross-Layer KV Cache</strong><br />
+  <em>Lucian Bicsi · Hashgrid · University of Bucharest</em>
+</p>
 
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
-[![Paper](https://img.shields.io/badge/Paper-PDF-red.svg)](paper/main.pdf)
+<p align="center">
+  <a href="paper/main.pdf"><img src="https://img.shields.io/badge/Paper-PDF-ff2d55.svg" alt="Paper PDF" /></a>
+  <a href="https://github.com/hashgrid-labs/kvbits/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/Codecs-v0.1.0-0a84ff.svg" alt="Pretrained Codecs" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-111110.svg" alt="License: MITNC-1.0" /></a>
+</p>
 
-Every cached token in a modern LLM is expensive: on Qwen3-4B (36 layers), storing all layers' keys and values in `bf16` takes **147 KB/token** (4.7 GB for a single 32k prompt).
+---
 
-**KVBits** compresses all $L$ layers' keys and values of each cached token into a single shared **2 KB `int4` code** ($r = 4{,}096$ `int4` values = **72× raw compression**, **56× total at 32k**) and attends **directly to the 2 KB codes** via a fused Triton kernel — never unpacking keys or values back to `bf16`. Each layer reads only a 1,536-element cyclic slice (`g=256` global + `b=1,280` local ring-buffer sector), cutting per-layer memory traffic **2.67× below `bf16`** with zero approximation.
+Long-context LLM inference is bottlenecked by the KV cache. On Qwen3-4B (36 layers), storing one token's keys and values in `bf16` takes **147 KB**, so a 24 GB GPU runs out of memory at just four concurrent 32k-token sequences (and at two on Llama-3.1-8B).
+
+**KVBits** compresses all layers' keys and values of a token **64–72×** into a single shared **2 KB `int4` code** ($r = 4{,}096$ values) and attends to it *directly* in a fused Triton kernel — never unpacking keys or values back to `bf16`. Each layer reads only a 1,536-coordinate cyclic slice (`g=256` global + `b=1,280` local ring-buffer sector), cutting per-layer memory traffic **2.67× below `bf16`** with zero approximation.
 
 ---
 
@@ -36,7 +46,7 @@ Every cached token in a modern LLM is expensive: on Qwen3-4B (36 layers), storin
 | **Qwen3-4B** | `B=1`: 18.6 tok/s · `B=3` max: 33.1 tok/s (22.3 GB) · `B=4` OOM | `B=1`: **20.2 tok/s** · `B=3`: **37.4 tok/s** · **`B=64`: 66.6 tok/s (19.0 GB)** | **1.09–1.13×** matched · **2.01×** peak · **21× batch (2.05M tok)** |
 | **Llama-3.1-8B** | `B=1` max: 13.0 tok/s (20.4 GB) · `B=2` OOM | `B=1`: **13.6 tok/s** · **`B=32`: 68.2 tok/s (21.9 GB)** | **1.05×** matched · **5.25×** peak · **32× batch (1.02M tok)** |
 
-Attending directly in code space is **7.9–9.0× faster** than reconstructing `K`/`V` per layer at the exact same 2 KB/token cache size.
+Attending directly in code space is **7.9–9.0× faster** than reconstructing `K`/`V` per layer at the exact same 2 KB/token footprint.
 
 ---
 
@@ -52,17 +62,32 @@ Requires Python ≥ 3.10, PyTorch ≥ 2.5, Triton ≥ 3.0, and Transformers ≥ 
 
 ---
 
+## Pretrained Codecs ([Release v0.1.0](https://github.com/hashgrid-labs/kvbits/releases/tag/v0.1.0))
+
+Self-contained folded runtime codecs (`r=4096`, `r_layer=1536`, `g=256`, cyclic sector, 3,600-step KL healing, frozen base model weights):
+
+| Base Model | Compression | Codec Size | LongBench (% `bf16`) | Download |
+| :--- | :---: | :---: | :---: | :--- |
+| `Qwen/Qwen3-4B` | 72× raw (2 KB/tok) | 453.8 MB | 56.92 (99.32%) | [`kvbits_qwen3-4b_sector1536_r4096_folded.pt`](https://github.com/hashgrid-labs/kvbits/releases/download/v0.1.0/kvbits_qwen3-4b_sector1536_r4096_folded.pt) |
+| `meta-llama/Llama-3.1-8B-Instruct` | 64× raw (2 KB/tok) | 403.4 MB | 58.39 (98.83%) | [`kvbits_llama-3.1-8b-instruct_sector1536_r4096_folded.pt`](https://github.com/hashgrid-labs/kvbits/releases/download/v0.1.0/kvbits_llama-3.1-8b-instruct_sector1536_r4096_folded.pt) |
+
+```bash
+curl -LO https://github.com/hashgrid-labs/kvbits/releases/download/v0.1.0/kvbits_qwen3-4b_sector1536_r4096_folded.pt
+```
+
+---
+
 ## Drop-In Hugging Face Usage
 
-`KVBitsCache` plugs directly into `transformers` `model.generate()` with zero model patching:
+`kvbits.KVBitsCache` plugs directly into `transformers` `model.generate()` with zero model patching:
 
 ```python
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
-import kvbits_cache as kvb
+import kvbits
 
-kvb.register_attention()
-codec = kvb.Codec.load("codec_sector1536_long_folded.pt", device="cuda")
+kvbits.register_attention()
+codec = kvbits.Codec.load("kvbits_qwen3-4b_sector1536_r4096_folded.pt", device="cuda")
 
 tok = AutoTokenizer.from_pretrained("Qwen/Qwen3-4B")
 model = AutoModelForCausalLM.from_pretrained(
@@ -70,7 +95,7 @@ model = AutoModelForCausalLM.from_pretrained(
 ).cuda().eval()
 
 ids = tok("Explain rotary positional embeddings in three sentences.", return_tensors="pt").input_ids.cuda()
-cache = kvb.KVBitsCache(codec, max_len=32768)
+cache = kvbits.KVBitsCache(codec, max_len=32768)
 out = model.generate(ids, max_new_tokens=128, do_sample=False, past_key_values=cache)
 print(tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True))
 ```
@@ -79,7 +104,7 @@ print(tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True))
 
 ## Training, Folding & Reproducing Paper Results
 
-All LLM weights remain **100% frozen**. Training the lightweight linear encoder/decoder offline by self-distilled KL healing takes **3.9–6.4 hours on a single 24 GB L4** (`453.8 MB` folded codec on Qwen3-4B; `403.4 MB` on Llama-3.1-8B).
+All LLM weights remain **100% frozen**. Training the lightweight linear encoder and decoder offline by self-distilled KL healing takes **3.9–6.4 hours on a single 24 GB L4**.
 
 ```bash
 # 1. Train cyclic-sector 2KB codec (3,600 steps: 1,200 @ lr=2e-3 + 2,400 @ lr=5e-4)
@@ -95,7 +120,8 @@ KVBITS_MODEL=Qwen/Qwen3-4B kvbits train \
 kvbits fold --model Qwen/Qwen3-4B --pair sector1536_long
 
 # 3. Generate from CLI
-kvbits generate --model Qwen/Qwen3-4B --pair sector1536_long --prompt "Summarize this document."
+kvbits generate --model Qwen/Qwen3-4B --codec kvbits_qwen3-4b_sector1536_r4096_folded.pt \
+  --prompt "Summarize this document."
 
 # 4. Evaluate LongBench (exact bf16, KVBits, SnapKV, or composed KVBits+SnapKV)
 KVBITS_MODEL=Qwen/Qwen3-4B kvbits eval-longbench --arm kvbits --pair sector1536_long --n 50
@@ -111,24 +137,20 @@ For `meta-llama/Llama-3.1-8B-Instruct`, use `--seq-len 2048 --repeat 512` (and `
 ### Tests
 
 ```bash
-python3 test_cache.py           # Folded codec parity, batched B=2 cache, KVBits+SnapKV parity
-python3 test_decode_kernel.py   # Triton kernel vs fp32 reference across open + cyclic wrapping layers
+python3 tests/test_cache.py           # Folded codec parity, batched B=2 cache, KVBits+SnapKV parity
+python3 tests/test_decode_kernel.py   # Triton kernel vs fp32 reference across open + cyclic wrapping layers
 ```
 
 ---
 
 ## Repository Structure
 
-| File / Directory | Purpose |
+| Path | Purpose |
 | :--- | :--- |
-| `kvbits_cache.py` | Drop-in Hugging Face `KVBitsCache`, `Codec` folding/serialization, `register_attention()` |
-| `decode_kernel.py` | Zero-materialization 2-pass Triton decode kernels (`_scores`, `_values`) with branchless `int4` unpack and cyclic sector wrap |
-| `kvbits_cli.py` | Unified `kvbits` CLI (`train`, `fold`, `generate`, `eval-longbench`, `eval-ruler`, `bench-batch`, `bench-decode`) |
-| `heal.py` | Self-distilled KL healing trainer (repeat-copy passages, position jumps, coordinate-normalized Adam) |
-| `codes.py`, `calib.py`, `shared.py`, `common.py` | RoPE mean removal, attention-weighted whitening frame, uniform `int4` quantization, and dataset/model helpers |
-| `eval_longbench.py`, `eval_suite.py`, `genrun.py` | Official LongBench (with StreamingLLM, SnapKV, KIVI-2, and KVBits+SnapKV), 32k RULER, and free-running copy benchmarks |
-| `bench_batch.py`, `bench_decode.py` | CUDA-graphed batched serving and micro-kernel latency benchmarks |
-| `test_cache.py`, `test_decode_kernel.py` | Unit tests for folded codec, batched cache, and Triton kernels |
+| `kvbits/` | Installable Python package (`cache.py`, `decode_kernel.py`, `cli.py`, `heal.py`, `codes.py`, `calib.py`, `shared.py`, `common.py`) |
+| `scripts/` | Paper evaluation and serving benchmarks (`eval_longbench.py`, `eval_suite.py`, `bench_batch.py`, `bench_decode.py`, `genrun.py`) |
+| `tests/` | Unit tests for folded codec, batched Hugging Face cache, and Triton decode kernels |
+| `assets/` | Hero animation (`hero.gif`) |
 | `paper/` | LaTeX source (`main.tex`, `refs.bib`), compiled paper (`main.pdf`), and arXiv bundle (`arxiv_2kb_token.tar.gz`) |
 | `results/` | Raw JSON evaluation and benchmark outputs for every table and figure in the paper |
 

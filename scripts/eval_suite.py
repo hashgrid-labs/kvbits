@@ -26,8 +26,8 @@ import numpy as np
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-import kvbits_cache as kvb
-from common import CACHE, DEV, MODEL, RESULTS, gpu_lock, wiki_tokens
+import kvbits as kvb
+from kvbits.common import CACHE, DEV, MODEL, RESULTS, gpu_lock, wiki_tokens
 
 DEPTHS = [0.05, 0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95]
 WORDS = ["amber", "cobalt", "quartz", "cedar", "falcon", "velvet", "prism", "granite", "harbor", "maple", "opal", "summit"]

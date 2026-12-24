@@ -8,9 +8,9 @@ import torch
 from transformers import AutoModelForCausalLM
 from transformers.cache_utils import Cache, CacheLayerMixin
 
-import kvbits_cache as kvb
+import kvbits as kvb
 from bench_decode import graphed, timed
-from common import CACHE, DEV, MODEL, RESULTS, gpu_lock
+from kvbits.common import CACHE, DEV, MODEL, RESULTS, gpu_lock
 
 
 class FairStaticLayer(CacheLayerMixin):

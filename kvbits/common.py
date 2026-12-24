@@ -14,7 +14,7 @@ from torch.nn.attention.flex_attention import BlockMask, create_block_mask, flex
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenizerBase
 from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM, apply_rotary_pos_emb, rotate_half
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOWNLOADS = os.path.expanduser("~/kvbits-downloads")
 MODEL_NAME = os.environ.get("KVBITS_MODEL", "Qwen3-4B")
 _LOCAL_MODEL = os.path.join(DOWNLOADS, MODEL_NAME)

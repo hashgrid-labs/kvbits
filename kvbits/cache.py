@@ -1,14 +1,13 @@
 """Drop-in Hugging Face `Cache` and attention backend for kvbits.
 
 Usage:
-    import kvbits_cache as kvb
+    import kvbits
     from transformers import AutoModelForCausalLM
 
-    codec = kvb.Codec.from_heal("band1536", shared_path=..., heal_path=..., device="cuda")
-    # or: codec = kvb.Codec.load("codec.pt", device="cuda")
-    kvb.register_attention()
+    codec = kvbits.Codec.load("kvbits_qwen3-4b_sector1536_r4096_folded.pt", device="cuda")
+    kvbits.register_attention()
     model = AutoModelForCausalLM.from_pretrained(..., dtype=torch.bfloat16, attn_implementation="kvbits").cuda()
-    cache = kvb.KVBitsCache(codec, max_len=32768)
+    cache = kvbits.KVBitsCache(codec, max_len=32768)
     out = model.generate(input_ids, max_new_tokens=128, past_key_values=cache)
 """
 
@@ -23,8 +22,8 @@ import torch.nn.functional as F
 from transformers.cache_utils import Cache, CacheLayerMixin
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
-import codes as cd
-from decode_kernel import Decoder, Layer, layers as build_layers, pack
+from kvbits import codes as cd
+from kvbits.decode_kernel import Decoder, Layer, layers as build_layers, pack
 
 
 def band_slices(L: int, r: int, r_layer: int, g: int = 0, cyclic: bool = False) -> list[tuple[int, int, int]]:
@@ -103,7 +102,7 @@ class Codec:
                   sinks: int = 4, window: int = 128, block: int = 16) -> "Codec":
         """Build a folded Codec directly from a shared.py/frame.pt base checkpoint + heal.py pair checkpoint."""
         import os
-        from shared import Shared
+        from kvbits.shared import Shared
 
         dev = torch.device(device)
         if shared_path is None:

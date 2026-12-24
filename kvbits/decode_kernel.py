@@ -433,7 +433,7 @@ def reference(q: torch.Tensor, sh, l: int, Z: torch.Tensor, t_lo: int, kx: torch
         Wblk = sh.W[:, cols].float() if D_l is None else D_l[:, b * D : (b + 1) * D].float()
         blk = (sh.c[cols] + Zl @ Wblk) / sh.w[2 * l + b]
         kv.append(torch.einsum("nhe,hed->nhd", blk.view(len(blk), sh.H, sh.d), sh.Li[l][b].float()))
-    import codes as cd
+    from kvbits import codes as cd
     k = kv[0] + cd.rope_offset(sh.mu[l].float(), pos, sh.theta, sh.d).transpose(0, 1)
     K = torch.cat([k.transpose(0, 1), kx.float()], 1)
     V = torch.cat([kv[1].transpose(0, 1), vx.float()], 1)

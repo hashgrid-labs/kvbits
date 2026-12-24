@@ -1,4 +1,4 @@
-"""Official LongBench evaluation for bf16 vs drop-in KVBitsCache (`kvbits_cache.py`).
+"""Official LongBench evaluation for bf16 vs drop-in KVBitsCache (`kvbits.py`).
 
 Uses the official THUDM/LongBench prompt templates and scoring functions (token F1,
 ROUGE-L, passage retrieval EM, and code edit similarity) with middle truncation.
@@ -26,8 +26,8 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from transformers.cache_utils import Cache, CacheLayerMixin
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
-import kvbits_cache as kvb
-from common import CACHE, DEV, MODEL, RESULTS, gpu_lock
+import kvbits as kvb
+from kvbits.common import CACHE, DEV, MODEL, RESULTS, gpu_lock
 
 LONGBENCH_DIR = os.path.expanduser("~/kvbits-downloads/longbench/data")
 
@@ -514,7 +514,7 @@ class _KVBitsSnapCache(Cache):
 
     def attend(self, layer_idx: int, q: torch.Tensor) -> torch.Tensor:
         """Zero-materialization code-space attention over arbitrary surviving positions `self.pos_coded`."""
-        import codes as cd
+        from kvbits import codes as cd
 
         c = self.codec
         ly = c.layers[layer_idx]

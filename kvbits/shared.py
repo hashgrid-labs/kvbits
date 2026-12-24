@@ -15,10 +15,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-import calib as cb
-import codes as cd
-from common import CACHE, DEV, gpu_lock, load_model, needle_batch, recall_rows, save, states, wiki_tokens
-from codes import remove_rope_mean
+from kvbits import calib as cb
+from kvbits import codes as cd
+from kvbits.common import CACHE, DEV, gpu_lock, load_model, needle_batch, recall_rows, save, states, wiki_tokens
+from kvbits.codes import remove_rope_mean
 
 
 def parse() -> argparse.Namespace:

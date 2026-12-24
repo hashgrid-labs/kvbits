@@ -13,9 +13,9 @@ import torch
 import torch.nn.functional as F
 
 os.environ.setdefault("KVBITS_MODEL", "Qwen3-0.6B-Base")
-from common import CACHE, DEV, RESULTS, gpu_lock  # noqa: E402
-from decode_kernel import Decoder, layers  # noqa: E402
-from shared import Shared  # noqa: E402
+from kvbits.common import CACHE, DEV, RESULTS, gpu_lock  # noqa: E402
+from kvbits.decode_kernel import Decoder, layers  # noqa: E402
+from kvbits.shared import Shared  # noqa: E402
 
 NAME = "shared_v4096_L16_n32768_len32768_lean_sink4_w128_ttrec32768x2"
 LAYERS, HQ, HKV, HD, HIDDEN = 28, 16, 8, 128, 1024
