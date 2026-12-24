@@ -1,0 +1,45 @@
+{
+ "W": "frozen W online_v4096_calib425984x32768p2_doc8192_decay1_frozen426k_warm: 2 warm passes over wikitext-train [0, 425,984), never updated, never saw arXiv; rounded once to fp16",
+ "split": "dev",
+ "seed": 10,
+ "lo": 1400000,
+ "hi": 1600000,
+ "n": 10,
+ "P": 32000,
+ "sinks": 4,
+ "window": 128,
+ "block": 16,
+ "seg": 64,
+ "cue": 16,
+ "free": 48,
+ "open": 384,
+ "sha": {
+  "genrun.py": "5fc2c4f302a8ecb6",
+  "decode_kernel.py": "ecf4f45cf1615112",
+  "anneal_cuda.py": "99764f5d0b3860b0",
+  "common.py": "19ee48ec64da7a92"
+ },
+ "arm": "codes",
+ "ms_per_token": 70.25924324989319,
+ "ms_by_repeat": [
+  69.82449442148209,
+  70.16085088253021,
+  70.18258422613144,
+  70.81498205661774
+ ],
+ "graph_ms": 29.34681510925293,
+ "encode_ms_per_block": 25.24089813232422,
+ "prefill_s": 6.514364242553711,
+ "mem_bytes": {
+  "weights": 1192114688,
+  "W and encoder": 793461248,
+  "cache and buffers": 85798400,
+  "W alone": 469762048,
+  "codes": 67108864,
+  "window": 15138816,
+  "prefill peak": 5733969408,
+  "generation peak": 2112796160
+ },
+ "nvidia_smi_MiB": "8464, 2446",
+ "nvidia_smi_after_empty_MiB": "8464, 2424"
+}

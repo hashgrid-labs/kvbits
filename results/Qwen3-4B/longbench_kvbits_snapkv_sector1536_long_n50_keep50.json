@@ -1,0 +1,65 @@
+{
+ "model": "Qwen3-4B",
+ "arm": "kvbits_snapkv",
+ "pair": "sector1536_long",
+ "max_samples": 50,
+ "tasks": {
+  "qasper": {
+   "score": 42.95,
+   "n": 50,
+   "avg_len": 5161.4,
+   "metric": "f1",
+   "elapsed_s": 130.2
+  },
+  "multifieldqa_en": {
+   "score": 54.51,
+   "n": 50,
+   "avg_len": 7453.3,
+   "metric": "f1",
+   "elapsed_s": 191.5
+  },
+  "hotpotqa": {
+   "score": 56.77,
+   "n": 50,
+   "avg_len": 14115.1,
+   "metric": "f1",
+   "elapsed_s": 249.9
+  },
+  "2wikimqa": {
+   "score": 43.06,
+   "n": 50,
+   "avg_len": 8088.9,
+   "metric": "f1",
+   "elapsed_s": 140.1
+  },
+  "triviaqa": {
+   "score": 85.93,
+   "n": 50,
+   "avg_len": 11906.1,
+   "metric": "f1",
+   "elapsed_s": 363.9
+  },
+  "passage_retrieval_en": {
+   "score": 100.0,
+   "n": 50,
+   "avg_len": 12845.8,
+   "metric": "retrieval",
+   "elapsed_s": 216.8
+  },
+  "gov_report": {
+   "score": 15.64,
+   "n": 50,
+   "avg_len": 10937.9,
+   "metric": "rouge_l",
+   "elapsed_s": 1660.6
+  },
+  "lcc": {
+   "score": 56.77,
+   "n": 50,
+   "avg_len": 3741.3,
+   "metric": "code_sim",
+   "elapsed_s": 324.0
+  }
+ },
+ "overall": 56.95
+}

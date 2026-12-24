@@ -1,0 +1,624 @@
+\documentclass[10pt]{article}
+
+% Layout & typography (clean NeurIPS/ICLR-style arXiv preprint)
+\usepackage[margin=0.90in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{libertine}
+\usepackage[libertine]{newtxmath}
+\usepackage{microtype}
+\usepackage{amsmath,amsfonts}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,shapes.geometric,fit,backgrounds}
+\usepackage{natbib}
+\bibliographystyle{plainnat}
+\usepackage[colorlinks=true,linkcolor=blue!55!black,citecolor=blue!55!black,urlcolor=blue!55!black]{hyperref}
+\usepackage[capitalize,noabbrev]{cleveref}
+
+% Crisp paragraph & section spacing
+\setlength{\parskip}{3.0pt}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.12}
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\bottomfraction}{0.75}
+\renewcommand{\textfraction}{0.12}
+\renewcommand{\floatpagefraction}{0.75}
+\setlength{\textfloatsep}{9pt plus 2pt minus 2pt}
+\setlength{\intextsep}{8.5pt plus 2pt minus 2pt}
+\setlength{\bibsep}{2.5pt plus 0.5pt}
+
+% Plot palette
+\definecolor{cKV}{RGB}{26,115,232}
+\definecolor{cBF}{RGB}{95,99,104}
+\definecolor{cMat}{RGB}{217,48,37}
+\definecolor{cAccent}{RGB}{24,128,56}
+\definecolor{cGlobal}{RGB}{232,113,10}
+
+% Math helpers
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\Zgrid}{\mathcal{Q}}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\kvbits}{\textsc{KVBits}}
+
+\title{\vspace{-1.2em}\textbf{The 2KB Token: Attending Directly to a Shared Cross-Layer KV Cache}}
+\author{
+  \textbf{Lucian Bicsi} \\
+  {\small Hashgrid \quad $\cdot$ \quad University of Bucharest} \\
+  {\small \href{https://github.com/hashgrid-labs/kvbits}{\texttt{github.com/hashgrid-labs/kvbits}}}
+}
+\date{\vspace{-0.8em}}
+
+\begin{document}
+\maketitle
+\vspace{-1.2em}
+
+\begin{abstract}
+Every cached token in a modern language model is expensive: on Qwen3-4B (36 layers), storing one token's keys and values in \texttt{bf16} takes \textbf{147\,KB} ($4.7$\,GB for a single 32k-token prompt). Both long context windows and large serving batches quickly hit GPU memory capacity and bandwidth limits. We show that all layers' keys and values of a token can be compressed into a single shared \textbf{2\,KB} code ($4{,}096$ \texttt{int4} values) and attended to \emph{directly}, without ever unpacking keys or values back to \texttt{bf16}. To decode \emph{faster} than standard \texttt{bf16}, each layer reads only a $1{,}536$-element slice of the 2\,KB code ($256$ shared global coordinates plus a $1{,}280$-coordinate depth-local cyclic sector), cutting per-layer memory traffic below \texttt{bf16} with zero approximation and equalizing coordinate sharing across depth. We train the lightweight linear encoder and decoder offline in $4\text{--}6$ hours on a single GPU by self-distilled KL healing against the frozen model using repeated passages. On Qwen3-4B ($72\times$ raw compression; $56\times$ total at 32k), our 2\,KB token retains \textbf{99.32\%} of exact \texttt{bf16} on 8-task LongBench ($56.92$ vs.\ $57.31$ across 400 prompts, beating matched-memory SnapKV by $+2.05$ points and KIVI-2 at $13.5\times$ larger cache) and \textbf{97.1\%} on 32k free-running RULER ($85.0\%$ vs.\ $87.5\%$). On Meta-Llama-3.1-8B-Instruct ($64\times$ raw compression; $2.5\%$ codec overhead), it retains \textbf{98.83\%} on 8-task LongBench ($58.39$ vs.\ $59.08$) and matches exact \texttt{bf16} on 32k RULER ($85.0\%$ vs.\ $82.5\%$, $100\%$ on all needle tasks). On one 24\,GB NVIDIA L4, decoding is \textbf{1.05--1.13$\times$ faster} than FlashDecoding \texttt{bf16} at matched batch sizes, \textbf{7.9--9.0$\times$ faster} than reconstructing K/V per layer at the same 2\,KB/token footprint, and serves \textbf{64 concurrent 32k sequences on Qwen3-4B (2.05M cached tokens, 2.01$\times$ peak throughput)} and \textbf{32 concurrent 32k sequences on Llama-3.1-8B (1.02M cached tokens, 5.25$\times$ peak throughput)}.
+\end{abstract}
+
+% =============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Serving long-context language models is largely a memory problem. On a 4B model like Qwen3-4B ($L{=}36$ layers, $H_{\mathrm{kv}}{=}8$ KV heads, $d{=}128$), each cached token takes $147{,}456$ bytes ($\approx 147$\,KB) in \texttt{bf16}. One 32k-token prompt alone consumes $4.72$\,GB of KV cache; on a 24\,GB GPU, standard \texttt{bf16} serving runs out of memory at batch size $B{=}4$, and every generated token spends most of its time streaming those gigabytes from HBM.
+
+Existing ways to shrink the KV cache face a hard tradeoff between size, accuracy, and speed:
+\begin{itemize}
+  \item \textbf{Per-layer quantization} (e.g., KIVI \citep{liu2024kivi}, KVQuant \citep{hooper2024kvquant}) compresses each layer independently down to $\sim 2$ bits per number ($5\text{--}8\times$ smaller after group scales), leaving the large redundancy \emph{across layers} untouched.
+  \item \textbf{Token eviction} (e.g., StreamingLLM \citep{xiao2024streamingllm}, H2O \citep{zhang2023h2o}, SnapKV \citep{li2024snapkv}) hits any memory target by dropping older tokens, which breaks whenever a later query needs information that was discarded. Because our method compresses each kept token rather than dropping tokens, it is \emph{orthogonal} to token eviction and can be combined with any eviction policy.
+  \item \textbf{Cross-layer compression} \citep{liu2024minicache,staniszewski2026kvtc,piedpiperkv2026} reaches $20\text{--}45\times$ compression by sharing information across depth, but pays for it at decode time: KVTC \citep{staniszewski2026kvtc} uses entropy coding and must decompress back to \texttt{bf16} before attention (storage-only), while PiedPiperKV \citep{piedpiperkv2026} reconstructs each layer's keys and values on the fly, making decoding $1.6\text{--}2.3\times$ \emph{slower} than \texttt{bf16}.
+\end{itemize}
+
+\paragraph{Can a single 2\,KB token match \texttt{bf16} and decode \emph{faster}?}
+We replace all $L$ layers' keys and values of a cached token with one shared \textbf{2\,KB} vector ($r{=}4{,}096$ \texttt{int4} values), keeping only the first $4$ sink tokens and last $128$ recent tokens exact. Because decoding from the code is linear, attention runs \emph{directly on the 2\,KB codes} without ever materializing a key or value---a post-hoc, cross-layer \texttt{int4} generalization of Multi-Head Latent Attention (MLA; \citealt{liu2024deepseekv2}) that works on any pretrained GQA model without changing model weights: in Pass 1 we fold the key decoder into the query $q$ and compute scores against the codes; in Pass 2 we compute the attention-weighted average of the codes and multiply once by the value decoder.
+
+There is one catch. Scanning a full 2\,KB code twice per layer (once for scores, once for values) reads $4{,}096$\,B/token/layer from HBM---the \emph{exact same} traffic as \texttt{bf16} on Qwen3 ($2 H_{\mathrm{kv}} d \times 2 = 4{,}096$\,B/token/layer). As a result, exact dense code-space attention is still slightly slower than \texttt{bf16} FlashDecoding ($19.5$ vs.\ $14.7$\,ms at 32k on Qwen3-0.6B). Trying to speed up Pass 2 by skipping low-weight blocks looks fine under teacher forcing, but hurts free-running generation (\cref{sec:ablation_width}).
+
+\paragraph{Our solution: read less per layer, train for generation.}
+We solve the speed wall cleanly and \emph{exactly} by letting each layer read only a subset of the 2\,KB token. Under \textbf{global + cyclic sector sharding}, every token still occupies 2\,KB total ($r{=}4{,}096$), but layer $\ell$ reads and writes only $r_{\mathrm{layer}}{=}1{,}536$ coordinates: $g{=}256$ global coordinates shared across all layers plus a $1{,}280$-coordinate local sector that wraps around the remaining coordinates like a ring buffer. That single structural change cuts per-layer HBM reads to $1{,}536$ B/token/layer ($2.67\times$ less than \texttt{bf16}) with zero approximation, shrinks the encoder/decoder matrices by $2.67\times$, equalizes coordinate sharing across depth (cutting 32k copy errors by $30\text{--}34\%$ over open bands at $0.00$\,ms GPU wrap overhead), and actually \emph{improves} long-range copy over a dense code.
+
+To make free-running generation match \texttt{bf16}, we do not rely on MSE reconstruction alone (which scores well on perplexity and teacher-forced tests, yet slips during multi-token copying). Instead, we keep all LLM weights frozen and train the linear encoder-decoder pair $(E, D)$ directly by KL distillation against the exact cache on sequences containing repeated passages and long-range position jumps---a one-time offline pass taking only $3.9\text{--}6.4$\,hours on a single L4 GPU, with zero write-time search at inference.
+
+\paragraph{Summary of results.}
+Deployed as a drop-in Hugging Face \texttt{Cache} backend (\kvbits) with a fused Triton decode kernel:
+\begin{enumerate}
+  \item \textbf{Near-lossless accuracy at 2\,KB/token across two model families.} On Qwen3-4B ($72\times$ raw; $56\times$ total at 32k), \kvbits\ retains \textbf{99.32\%} of exact \texttt{bf16} on 8-task LongBench ($100\%$ on passage retrieval) and \textbf{97.1\%} on 32k RULER. On Meta-Llama-3.1-8B-Instruct ($64\times$ raw; $2.5\%$ codec overhead), it retains \textbf{98.83\%} on LongBench and matches exact \texttt{bf16} on 32k RULER ($85.0\%$ vs.\ $82.5\%$, $100\%$ on all three needle tasks).
+  \item \textbf{Faster decoding, not slower.} At 32k context on a single 24\,GB L4, \kvbits\ decodes \textbf{1.05--1.13$\times$ faster} end-to-end than FlashDecoding \texttt{bf16} at matched batch sizes (\textbf{1.44$\times$ faster} on Qwen3-0.6B), and \textbf{7.9--9.0$\times$ faster} in attention than reconstructing K/V per layer at the same 2\,KB/token cache size.
+  \item \textbf{21--32$\times$ larger batches and million-token caches.} On one 24\,GB L4 at 32k context, \kvbits\ serves \textbf{64 concurrent sequences on Qwen3-4B} (2.05M cached tokens, \textbf{2.01$\times$} peak throughput vs.\ \texttt{bf16} OOM at $B{=}4$) and \textbf{32 concurrent sequences on Llama-3.1-8B} (1.02M cached tokens, \textbf{5.25$\times$} peak throughput vs.\ \texttt{bf16} OOM at $B{=}2$).
+  \item \textbf{Principled design ablations.} We bracket \texttt{int4} from both sides ($\texttt{int1} < \texttt{int2} \ll \texttt{int4} > \texttt{int8}$), show cyclic ring-buffer sectors cut 32k copy slips by $30\text{--}34\%$ over open bands at $0.00$\,ms kernel overhead, and diagnose why training past the target position horizon eliminates late-context recall cliffs.
+\end{enumerate}
+
+% =============================================================================
+\section{Method}
+\label{sec:method}
+
+Our method has four steps: (1) normalize all layers' keys and values into a common scale (\cref{sec:method_frame}), (2) compress each cached token into one shared 2\,KB code where each layer uses only a depth-local slice (\cref{sec:method_band}), (3) fold the decoder into the attention kernel so keys and values are never unpacked (\cref{sec:method_kernel}), and (4) train the encoder and decoder against the frozen model's output distribution (\cref{sec:method_heal}).
+
+\paragraph{Notation.}
+We consider a frozen transformer with $L$ layers, $H_q$ query heads, $H_{\mathrm{kv}}$ KV heads (GQA group size $G = H_q / H_{\mathrm{kv}}$), head dimension $d$, and rotary embeddings (RoPE; \citealt{su2024roformer}) with inverse frequencies $\omega \in \R^{d/2}$ up to a target position horizon $S_{\mathrm{pos}}$. At token position $p_t$, layer $\ell \in \{0,\dots,L{-}1\}$ produces post-RoPE keys $k_{t,\ell} \in \R^{H_{\mathrm{kv}} \times d}$ and values $v_{t,\ell} \in \R^{H_{\mathrm{kv}} \times d}$. Following \citet{xiao2024streamingllm}, we keep the first $S_{\mathrm{sink}}{=}4$ tokens and the most recent $W{=}128$ tokens exact in \texttt{bf16}; during generation, tokens leaving the window are flushed into the coded cache in blocks of $16$ so encoding runs as a batched GEMM. Every older token is stored as a single shared \texttt{int4} vector $z_t \in \Zgrid_{M}^r$ over $M{=}16$ odd levels $\Zgrid_{M} = \{-(M{-}1), -(M{-}3), \dots, M{-}1\}$ (packed two per byte, so $r{=}4{,}096$ occupies $2{,}048$ bytes).
+
+\begin{figure}[!ht]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\footnotesize,
+  >=Latex,
+  box/.style={draw=black!65, rounded corners=2pt, inner sep=4pt, align=center, fill=white},
+  kbox/.style={box, fill=cKV!10, draw=cKV!70},
+  gbox/.style={box, fill=cGlobal!14, draw=cGlobal!80},
+  mbox/.style={box, fill=black!5, draw=black!50},
+  lbl/.style={font=\scriptsize\color{black!70}}
+]
+  % Shared code bar
+  \node[lbl, anchor=west] (code_lbl) at (0, 2.88) {\textbf{Shared per-token \texttt{int4} code} $z_t \in \{-15,\dots,15\}^{4096}$ (2,048 B/tok, all $L$ layers)};
+  \draw[fill=cGlobal!22, draw=cGlobal!80, thick] (0,1.78) rectangle (1.15,2.18);
+  \node[font=\scriptsize] at (0.575,1.98) {$g{=}256$};
+  \draw[fill=black!5, draw=black!45] (1.15,1.78) rectangle (7.4,2.18);
+  \draw[fill=cKV!22, draw=cKV!80, thick] (3.0,1.78) rectangle (5.45,2.18);
+  \node[font=\scriptsize, text=cKV!85!black] at (4.225,1.98) {layer $\ell$ sector ($b{=}1280$)};
+  \node[lbl] at (2.05,1.98) {$\cdots$};
+  \node[lbl] at (6.4,1.98) {$\cdots$};
+  % Subtle ring wrap indicator from end of local pool back to g
+  \draw[cKV!70, dashed, ->] (7.4, 2.18) -- (7.4, 2.48) -- node[above, font=\tiny, text=cKV!85!black, yshift=-1pt] {ring wrap mod $(r{-}g)$} (1.20, 2.48) -- (1.20, 2.18);
+
+  % Bracket showing active slice I_l
+  \draw[cGlobal!80, thick, ->] (0.575,1.75) -- (0.575,1.15) -- (2.15,1.15);
+  \draw[cKV!80, thick, ->] (4.225,1.75) -- (4.225,1.15) -- (3.40,1.15);
+  \node[box, fill=cKV!6, draw=cKV!65, minimum width=1.2cm] (slice) at (2.78, 1.15) {$z_{t, I_\ell}$};
+  \node[lbl, anchor=east, align=right] at (2.05, 0.72) {$768$ B/slice\\($\times 2$ passes $= 1{,}536$ B/tok/layer)};
+
+  % Query path (Pass 1)
+  \node[mbox] (q) at (9.4, 2.02) {Query $q_\ell$\\{\scriptsize $[B, H_q, d]$}};
+  \node[kbox] (wk) at (9.4, 1.00) {Folded $W_{K,\ell}$\\{\scriptsize grouped \texttt{bmm}}};
+  \draw[->] (q) -- (wk);
+
+  % Pass 1 Triton
+  \node[kbox, minimum width=3.3cm] (p1) at (5.95, 0.00) {\textbf{Pass 1 (scores)}\\{\scriptsize $s_t = \tilde{q}_\ell^\top z_{t,I_\ell} + \tfrac{\log_2 e}{\sqrt{d}} q_\ell^\top R_{p_t}\mu_\ell + c$}};
+  \draw[->] (wk.west) -| node[lbl, above, pos=0.25] {$\tilde{q}_\ell$} (p1.north east);
+  \draw[->] (slice.south) |- (p1.west);
+
+  % Softmax + exact sinks/window
+  \node[mbox, minimum width=2.7cm] (sm) at (10.35, 0.00) {LSE merge w/\\exact sinks + window};
+  \draw[->] (p1) -- node[lbl, above] {$s_t$} (sm);
+
+  % Pass 2 Triton (clean corridor below Pass 1, p_t routed without crossing WV)
+  \node[kbox, minimum width=3.3cm] (p2) at (5.95, -1.55) {\textbf{Pass 2 (values)}\\{\scriptsize $u_\ell = \sum_t p_t\, z_{t,I_\ell}$}};
+  \draw[->, rounded corners=2pt] (sm.south) -- (10.35, -0.72) -- node[lbl, above, pos=0.55] {$p_t$} (8.25, -0.72) -- (8.25, -1.38) -- (p2.east |- 0,-1.38);
+  \draw[->] (slice.south) |- (p2.west);
+
+  % Folded WV + Output (generous vertical clearance so elbows enter cleanly)
+  \node[kbox] (wv) at (10.35, -1.55) {Folded $W_{V,\ell}$\\{\scriptsize grouped \texttt{bmm}}};
+  \draw[->] (p2.east |- 0,-1.65) -- node[lbl, below] {$u_\ell$} (wv.west |- 0,-1.65);
+  \node[mbox, fill=cAccent!10, draw=cAccent!70] (out) at (13.65, -0.78) {Attn out $o_\ell$\\{\scriptsize $+ o_{\mathrm{exact}}$}};
+  \draw[->, rounded corners=2pt] (wv.east) -| (out.south);
+  \draw[->, rounded corners=2pt] (sm.east) -| (out.north);
+
+  % Annotation box on right
+  \node[lbl, align=left, anchor=west] at (11.2, 1.55) {\textbf{Never materialized:}\\$K_\ell, V_\ell$ never reconstructed.\\$W_{K,\ell}, W_{V,\ell}$ read \emph{once}\\across all $B$ sequences.};
+\end{tikzpicture}%
+}
+\caption{\textbf{\kvbits\ zero-materialization decode at layer $\ell$.} Each cached token stores one shared \texttt{int4} vector $z_t$ across all $L$ layers. Layer $\ell$ reads only its active cyclic slice $I_\ell$ ($g{=}256$ global + $b{=}1{,}280$ local variables, $768$ B/slice, scanned twice for $1{,}536$ B/tok/layer total). Pass 1 computes exact log-space attention scores by projecting the query through folded $W_{K,\ell}$; Pass 2 accumulates the probability-weighted code sum $u_\ell = \sum_t p_t z_{t,I_\ell}$ and projects once through folded $W_{V,\ell}$.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Preparing the Cache: RoPE Mean Removal and Whitening}
+\label{sec:method_frame}
+
+Keys and values from different layers sit on very different scales, and keys often carry a large constant bias rotated by position. Before compressing, we strip out this predictable part and put every layer in a common metric so no single layer or head dominates the shared code:
+\begin{enumerate}
+  \item \textbf{Subtract the rotated key mean.} A constant pre-RoPE vector $\mu_{\ell,h}$ appears after RoPE as a large position-dependent vector $R_{p_t}\mu_{\ell,h}$. We estimate $\mu_{\ell,h} = \frac{1}{N}\sum_t R_{p_t}^\top k_{t,\ell,h}$ on calibration text spanning $[0, S_{\mathrm{pos}})$ and subtract $R_{p_t}\mu_{\ell,h}$ before coding, so no bits are spent on a known function of position. At decode time, $q^\top R_{p_t}\mu_{\ell,h}$ is added back analytically (\cref{sec:method_kernel}).
+  \item \textbf{Weight directions by how attention uses them.} Not all coordinates of a key or value matter equally. A key error $\delta k$ incurs expected squared logit error $\delta k^\top A_{K,\ell,h}\delta k$, where $A_{K,\ell,h} = \sum_{g=1}^{G} \mathbb{E}[q_{\ell,h,g} q_{\ell,h,g}^\top]$ is the empirical query second moment across the $G$ query heads sharing KV head $h$; a value error $\delta v$ perturbs the layer output by $\delta v^\top A_{V,\ell,h}\delta v$, where $A_{V,\ell,h} = \sum_{g=1}^{G} W_{O,\ell,h,g}^\top W_{O,\ell,h,g}$. Multiplying by the symmetric square roots $L_{K,\ell,h} = A_{K,\ell,h}^{1/2}$ and $L_{V,\ell,h} = A_{V,\ell,h}^{1/2}$ (with eigenvalue floor $10^{-4}\bar{\lambda}$ for invertibility) turns both attention-weighted errors into ordinary Euclidean distance.
+  \item \textbf{Equalize layer energy.} Each $(\ell, K)$ and $(\ell, V)$ block is scaled by scalars $w_{K,\ell}, w_{V,\ell} > 0$ to unit variance, forming the normalized layer target
+  \begin{equation}
+    y_{t,\ell} = \Big[\, w_{K,\ell}\,\mathrm{vec}\!\big((k_{t,\ell} - R_{p_t}\mu_\ell) L_{K,\ell}\big),\;\; w_{V,\ell}\,\mathrm{vec}\!\big(v_{t,\ell} L_{V,\ell}\big) \,\Big] \in \R^{2 H_{\mathrm{kv}} d},
+    \label{eq:target}
+  \end{equation}
+  whose calibration mean $c_\ell = [c_{K,\ell}; c_{V,\ell}] = \mathbb{E}[y_{t,\ell}]$ is subtracted on encode and added back on decode.
+\end{enumerate}
+Computing this entire frame $(\mu, L, L^{-1}, w, c)$ takes $\sim 11$ seconds on four 4k calibration chunks.
+
+\subsection{Reading Less per Layer: Global + Cyclic Sector Sharding}
+\label{sec:method_band}
+
+To decode \emph{faster} than \texttt{bf16}, each layer must read fewer bytes per token from HBM than \texttt{bf16} does. With a dense $r{=}4{,}096$ \texttt{int4} code ($2{,}048$ B/token), scanning the code twice per layer (once for scores, once for values) reads $4{,}096$ B/token/layer---identical to \texttt{bf16}'s $2 H_{\mathrm{kv}} d \times 2 = 4{,}096$ B/token/layer on Qwen3, leaving no bandwidth advantage.
+
+Instead, every token still occupies 2\,KB ($r{=}4{,}096$), but each layer $\ell$ reads and writes only $r_{\mathrm{layer}} = g + b < r$ coordinates: $g$ shared \emph{global} coordinates at the front of the vector, plus a local \emph{sector} of $b$ coordinates that wraps around the remaining $r - g$ coordinates like a ring buffer:
+\begin{equation}
+  I_\ell = \{0, \dots, g{-}1\} \cup \Big\{g + \big((s_\ell{-}g{+}j) \bmod (r{-}g)\big)\Big\}_{j=0}^{b-1},
+  \quad
+  s_\ell = g + \left(64 \cdot \mathrm{round}\!\left(\tfrac{\ell(r{-}g)}{64 L}\right) \bmod (r{-}g)\right).
+  \label{eq:band}
+\end{equation}
+Both $g$ and $b$ are multiples of $64$ ($32$ bytes) so GPU memory loads stay coalesced. The global coordinates carry features needed across the whole network (such as token identity), while adjacent layers share most of their local sector.
+
+Why wrap the local sector into a ring rather than sliding an open band from $g$ to $r - b$? An open band leaves boundary layers ($\ell \approx 0$ and $\ell \approx L{-}1$) with low-degree private coordinates while crowding the middle retrieval layers (degree $13\text{--}14$ vs.\ $1\text{--}3$ at $b{=}1{,}280$ on a 28-layer model). Wrapping modulo $r - g$ gives \emph{every} local coordinate uniform degree $L b / (r - g)$ ($9.3$ on 28 layers), relieving congestion in the middle layers; packing early (lexical) and late (semantic) layers onto shared coordinates is nearly interference-free because their subspaces are almost orthogonal. Empirically (\cref{sec:ablation_width}), cyclic sectors cut 32k copy slips by $30\text{--}34\%$ over open bands at identical memory and \textbf{0.00\,ms} GPU wrap overhead.
+
+Encoding streams layer by layer through linear matrices $E_\ell \in \R^{2 H_{\mathrm{kv}} d \times r_{\mathrm{layer}}}$ and $D_\ell \in \R^{r_{\mathrm{layer}} \times 2 H_{\mathrm{kv}} d}$, never forming a full-depth token vector:
+\begin{equation}
+  h_t = \sum_{\ell=0}^{L-1} \mathrm{scatter}_{I_\ell}\!\big((y_{t,\ell} - c_\ell)\, E_\ell\big), \qquad
+  z_t = \mathrm{quant}_{\Zgrid_{M}}(h_t), \qquad
+  \hat{y}_{t,\ell} = z_{t,I_\ell}\, D_\ell + c_\ell,
+  \label{eq:encdec}
+\end{equation}
+where $\mathrm{quant}_{\Zgrid_M}(h) = \mathrm{clip}\!\big(2\,\mathrm{round}((h + M - 1)/2) - (M - 1),\; -(M{-}1),\; M{-}1\big)$ rounds each coordinate to the nearest odd integer in $\Zgrid_M$ (and $\mathrm{sign}(h)$ for $M{=}2$). At $r{=}4{,}096$, $r_{\mathrm{layer}}{=}1{,}536$ ($g{=}256$, $b{=}1{,}280$), per-layer HBM reads drop to $1{,}536$ B/token/layer ($2.67\times$ below \texttt{bf16}) and codec size shrinks by $2.67\times$ ($453.8$\,MB on Qwen3-4B, or $5.6\%$ of model weights, paid back after $3{,}100$ tokens).
+
+\paragraph{Fast initialization.}
+We initialize $(E, D)$ in $\sim 14$ seconds on $16\text{k}$ calibration tokens spanning $[0, S_{\mathrm{pos}})$. First, we run randomized PCA on the global slice $[0, g)$ and then on each 128-variable local bucket over its active layers, quantizing each block to $\Zgrid_{M}$ using unit-normal optimal uniform steps \citep{max1960quantizing} and subtracting its least-squares fit from the residual. We then solve exact ridge regression for $D_\ell$ and pseudo-inverse $E_\ell$, rescale $E_\ell$ columns so $h_t$ matches the quantization spread of $\Zgrid_M$, and refit $D_\ell$ once on the quantized codes.
+
+\subsection{Attending Directly to Codes: Folded Projections and Kernel}
+\label{sec:method_kernel}
+
+Because decoding from the 2\,KB code is linear, we never unpack keys or values at inference time. The core identity is elementary: if $\hat{k}_t \approx z_t D_K$ and $\hat{v}_t \approx z_t D_V$, then
+\[
+  q^\top \hat{k}_t = (q^\top D_K^\top)\, z_t^\top \qquad\text{and}\qquad \sum_t p_t \hat{v}_t = \Big(\sum_t p_t z_t\Big) D_V.
+\]
+We project the single query $q$ into code space \emph{once} before scanning $z_t$ (Pass 1), average the codes under the softmax weights (Pass 2), and project the single averaged code back to value space at the end.
+
+In practice, we also fold the whitening inverses $L_\ell^{-1}$ and scales $w_\ell$ offline into per-KV-head decoder matrices so they never appear at runtime:
+\begin{align}
+  W_{K,\ell,h} &= \frac{\log_2 e}{\sqrt{d}\, w_{K,\ell}}\, L_{K,\ell,h}^{-1}\, D_{K,\ell,h}^\top \in \R^{d \times r_{\mathrm{layer}}}, &
+  W_{V,\ell,h} &= \frac{1}{w_{V,\ell}}\, D_{V,\ell,h}\, L_{V,\ell,h}^{-1} \in \R^{r_{\mathrm{layer}} \times d},
+  \label{eq:fold}
+\end{align}
+and similarly fold $L_\ell w_\ell$ into the encoder $E_{f,\ell}$, fold the centered means into folded biases $c_{K,\ell,h}^{\mathrm{f}} = \frac{\log_2 e}{\sqrt{d}\, w_{K,\ell}} L_{K,\ell,h}^{-1} c_{K,\ell,h}$ and $c_{V,\ell,h}^{\mathrm{f}} = \frac{1}{w_{V,\ell}} c_{V,\ell,h} L_{V,\ell,h}^{-1}$, and fold $-\sum_\ell \mathrm{scatter}_{I_\ell}(c_\ell E_\ell)$ into one encoder bias vector $e_{\mathrm{bias}} \in \R^r$. Storing each matrix in \texttt{fp16} with a per-head \texttt{fp32} peak scale preserves full accuracy ($2.08\times 10^{-4}$ folded encoder relative error).
+
+For query $q_{\ell,h,g} \in \R^d$, the exact base-2 attention score for coded token $t$ is then
+\begin{equation}
+  s_t \;=\; \frac{\log_2 e}{\sqrt{d}}\, q^\top \hat{k}_{t,\ell}
+  \;=\; \underbrace{\big(q^\top W_{K,\ell,h}\big)}_{\tilde{q} \in \R^{r_{\mathrm{layer}}}} z_{t, I_\ell}^\top
+  \;+\; q^\top c_{K,\ell,h}^{\mathrm{f}}
+  \;+\; \sum_{j=0}^{d/2-1} \Big(A_j \cos(p_t \omega_j) + B_j \sin(p_t \omega_j)\Big),
+  \label{eq:pass1}
+\end{equation}
+where $A_j, B_j$ depend only on $q$ and $\mu_{\ell,h}$. After combining scores with the exact sinks and window via log-sum-exp to get normalized weights $p_t = 2^{s_t - m} / Z$, the coded value output is
+\begin{equation}
+  o_{\mathrm{code}} \;=\; \sum_{t} p_t \hat{v}_{t,\ell}
+  \;=\; \left(\sum_{t} p_t\, z_{t, I_\ell}\right) W_{V,\ell,h}
+  \;+\; \left(\sum_{t} p_t\right) c_{V,\ell,h}^{\mathrm{f}}.
+  \label{eq:pass2}
+\end{equation}
+
+\paragraph{GPU kernel and batching.}
+Each byte of $Z_p \in \texttt{uint8}^{B \times S \times (r/2)}$ packs an even coordinate in the low nibble and an odd one in the high nibble, with $(W_{K,\ell}, W_{V,\ell})$ ordered as $[\text{even} \mid \text{odd}]$. Three details make the Triton kernel fast:
+\begin{itemize}
+  \item \textbf{Branchless nibble unpacking.} Each 4-bit nibble $v \in \{0,\dots,15\}$ is converted to $v{-}8$ in \texttt{fp16} with a single bitwise OR into the IEEE-754 $2^{10}$ exponent (\texttt{0x6400}), a bitcast to \texttt{fp16}, and subtracting $1032.0$. The odd-grid map $2v{-}15 = 2(v{-}8){+}1$ folds the $2\times$ into $\tilde{q}$ and $+1$ into the scalar offset.
+  \item \textbf{Coalesced sector loads.} Pass 1 loads $(B_T{=}64, B_K{=}128/256)$ byte tiles (reaching $219$\,GB/s on L4's $300$\,GB/s HBM). For tile start $k_0$ and lane offset $j \in \{0,\dots,B_K{-}1\}$, each byte column computes $\mathrm{col}_{\mathrm{raw}} = \mathbf{1}[k_0 < g/2]\,k_0 + \mathbf{1}[k_0 \ge g/2](s_\ell/2 + k_0 - g/2) + j$ followed by a single branchless ring wrap $\mathrm{col} = \mathrm{col}_{\mathrm{raw}} - \mathbf{1}[\mathrm{col}_{\mathrm{raw}} \ge r/2](r/2 - g/2)$, adding $0.00$\,ms overhead over open bands ($12.14$ vs.\ $12.16$\,ms in a 36-layer 32k kernel microbenchmark). The RoPE mean uses trigonometric angle addition so each 64-token tile evaluates only $d/2$ sines and cosines.
+  \item \textbf{Batch-amortized projections.} For batch size $B > 1$, projecting $q$ through $W_{K,\ell}$ and $u$ through $W_{V,\ell}$ uses one grouped \texttt{bmm} of shape $[H_{\mathrm{kv}}, B G, d] \times [H_{\mathrm{kv}}, d, r_{\mathrm{layer}}]$, reading $W_{K,\ell}$ and $W_{V,\ell}$ \emph{once} for all $B$ sequences. Pass 2 scales its split-K factor inversely with $B$ to keep scratch memory flat, and flushing 16-token blocks batches across $B$ (keeping encode cost flat at $\approx 0.93$\,ms/step from $B{=}1$ to $B{=}64$).
+\end{itemize}
+Across unit tests up to $S{=}40{,}000$ (including a flat-softmax worst case that previously overflowed \texttt{fp16}), open and cyclic sector-sharded layers (including wrapping layers), and $B{=}4$ batches, the kernel matches fp32 decoded attention to $\le 1.53\times 10^{-3}$ relative error ($5.8\times 10^{-4}$ worst-layer error inside Qwen3-0.6B).
+
+\subsection{Training for Free-Running Generation: KL Healing}
+\label{sec:method_heal}
+
+Minimizing reconstruction MSE on calibration text gives good perplexity and teacher-forced retrieval (\cref{sec:qwen06b}), yet breaks down during free-running generation: on Qwen3-0.6B at 32k context, a frozen MSE decoder copies only $18\%$ of planted 48-token spans cleanly (median $14$ tokens before its first slip). Once the model generates freely, a single wrong token derails the rest of the copy.
+
+To fix this, we keep all LLM weights frozen and train only $(E, D)$ so that the model reading the 2\,KB codes matches the next-token distribution of the exact cache:
+\begin{equation}
+  \mathcal{L}(E, D) \;=\; \frac{1}{T - W} \sum_{t=W}^{T-1}
+  D_{\mathrm{KL}}\!\Big( p_{\mathrm{full}}(\cdot \mid x_{\le t}) \;\big\|\; p_{\mathrm{code}}(\cdot \mid x_{\le t}; E, D) \Big).
+  \label{eq:heal}
+\end{equation}
+Gradients pass through rounding via straight-through estimation \citep{bengio2013ste} ($\partial \tilde{z}/\partial h = 1$ in the backward pass, clamped to $[-M{+}1, M{-}1]$ for $M \le 4$). We use block-sparse FlexAttention for the exact sliding window, activation checkpointing across layers, and coordinate-normalized Adam (scaling each variable's step by its own mean parameter magnitude, since coordinates span $100\times$ in scale). Three training details matter most:
+\begin{enumerate}
+  \item \textbf{Repeat-copy passages.} The last quarter of each training sequence ($n_{\mathrm{rep}} = T/4$) repeats random 32--256 token spans from earlier in the same sequence. The objective is still pure self-distilled KL (no task labels), forcing $(E, D)$ to preserve the sharp keys needed for verbatim recall.
+  \item \textbf{Position jumps.} Adding one random offset $o \in [0, S_{\mathrm{pos}} - T]$ to a contiguous sequence undersamples positions near $S_{\mathrm{pos}}$ and never trains attention across distances $> T$. We sample tail offsets uniformly and insert a random position gap before the repeat segment, covering relative distances up to $32\text{k}$.
+  \item \textbf{Position margin past the target horizon.} Because repeat sources are drawn from $[0, T - n_{\mathrm{rep}})$, setting $S_{\mathrm{pos}} = 32{,}768$ leaves positions above $30{,}720$ untrained as copy sources, creating a sharp recall drop for tokens generated past 32k (\cref{sec:ablation_heal}). Setting $S_{\mathrm{pos}} = 36{,}864$ ($+4\text{k}$ margin) removes this boundary cliff.
+\end{enumerate}
+
+% =============================================================================
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Setup}
+\label{sec:setup}
+
+\paragraph{Models and cache budget.}
+We test three pretrained GQA models across two distinct families:
+\begin{itemize}
+  \item \textbf{Qwen3-0.6B-Base} \citep{yang2025qwen3}: 28 layers ($16$Q/$8$KV, $d{=}128$), $114.7$\,KB/token in \texttt{bf16}.
+  \item \textbf{Qwen3-4B} \citep{yang2025qwen3}: 36 layers ($32$Q/$8$KV, $d{=}128$), $147.5$\,KB/token in \texttt{bf16}.
+  \item \textbf{Meta-Llama-3.1-8B-Instruct} \citep{dubey2024llama3}: 32 layers ($32$Q/$8$KV, $d{=}128$, no QK-norm, piecewise Llama-3 RoPE), $131.1$\,KB/token in \texttt{bf16}.
+\end{itemize}
+Unless noted otherwise, \kvbits\ uses the same configuration across all three models: a 2\,KB per-token code ($r{=}4{,}096$ \texttt{int4} values), $r_{\mathrm{layer}}{=}1{,}536$ active coordinates per layer ($g{=}256$ global plus $b{=}1{,}280$ local), $4$ exact sink tokens, a $128$-token exact recent window, and block flush size $16$. On Qwen3-4B, this shrinks every coded token from $147.5$\,KB to $2$\,KB (\textbf{72$\times$ raw}). Including the fixed $132$-token exact buffer ($19.5$\,MB), a 32k-token cache totals $84.7$\,MB vs.\ $4.72$\,GB (\textbf{56$\times$ total}, approaching $67\times$ at 128k).
+
+\paragraph{Training and holdouts.}
+KL healing trains only on WikiText-2 train and Python source files (plus self-generated text on Qwen3-0.6B), using batch size 1 sequence of length $T$ ($n_{\mathrm{rep}}{=}T/4$ repeat tokens, $S_{\mathrm{pos}}{=}36{,}864$) and coordinate-normalized Adam ($\beta_1{=}0.9, \beta_2{=}0.999$, 20-step warmup, cosine decay to $0.1\times$ base lr). Main models train for $3{,}600$ steps ($1{,}200$ at $2{\times}10^{-3} \to 2{,}400$ at $5{\times}10^{-4}$): Qwen3-4B ($T{=}4{,}096$, $6.4$\,h) and Llama-3.1-8B ($T{=}2{,}048$, $3.9$\,h on one L4). Fast ablations in \cref{sec:ablations} use $600$ steps on Qwen3-0.6B ($T{=}8{,}192$, $55$\,min). All evaluation benchmarks---LongBench, RULER, and arXiv---are strictly held out.
+
+\paragraph{Runtime and fair speed baseline.}
+All Qwen3-4B and Llama-3.1-8B evaluations run through our drop-in Hugging Face cache (\texttt{KVBitsCache}) with standard \texttt{model.generate()} and no model patching. Timing runs on one 24\,GB NVIDIA L4 ($300$\,GB/s HBM) with CUDA graphs and L2 cache flushes between iterations. For a fair \texttt{bf16} speed baseline, we use a mask-free static cache that dispatches PyTorch FlashDecoding (Hugging Face's default \texttt{StaticCache} passes a dense mask that slows \texttt{bf16} by $4\times$ to $215$\,ms).
+
+\subsection{Long-Context Accuracy on Qwen3-4B (\texorpdfstring{72$\times$}{72x} Compression)}
+\label{sec:qwen4b_acc}
+
+\paragraph{Official LongBench.}
+We evaluate Qwen3-4B (non-thinking mode, middle truncation at $31{,}500$ tokens) on 8 official LongBench tasks \citep{bai2024longbench} covering QA, retrieval, summarization, and code completion ($50$ prompts/task = $400$ prompts/arm). As shown in \cref{tab:longbench}, our 2\,KB token scores \textbf{56.92 vs.\ 57.31} (\textbf{99.32\%} of exact \texttt{bf16}), achieving $100\%$ on passage retrieval and staying within $1.4$ points of or beating \texttt{bf16} on 7 of 8 tasks. At the same 2\,KB/token budget, StreamingLLM falls to $40.19$ ($-16.73$ points), while SnapKV \citep{li2024snapkv} recovers single-query retrieval ($100\%$ PassR) but drops to $54.87$ ($95.7\%$, losing $-7.70$ points on Qasper, $-2.21$ on GovReport, and $-4.60$ on LCC because evicted tokens cannot be recovered). Even KIVI-2, which uses a $13.5\times$ larger cache ($27.6$\,KB/token), scores slightly lower ($56.62$).
+
+Because token eviction is \emph{orthogonal} to \kvbits, the two compose directly: pooling SnapKV's observation-window votes across layers to evict $50\%$ of prompt tokens and storing the surviving tokens as 2\,KB \kvbits\ codes (\textbf{1\,KB/token, 144$\times$ raw compression}) retains \textbf{56.95 (99.37\% of exact \texttt{bf16})}, with zero accuracy drop relative to standalone \kvbits.
+
+\begin{table}[!ht]
+\centering
+\caption{\textbf{Official 8-task LongBench on Qwen3-4B} (50 prompts/task = 400 prompts/arm; Qasper, MultiFieldQA, HotpotQA, 2WikiMQA, TriviaQA, PassageRetrieval, GovReport, LCC). At $2{,}048$ B/token ($72\times$ raw), \kvbits\ retains \textbf{99.32\%} of exact \texttt{bf16}, outperforming matched-memory SnapKV ($+2.05$ pts), StreamingLLM ($+16.73$ pts), and KIVI-2 at $13.5\times$ smaller cache. Composing \kvbits\ with 50\% layer-pooled SnapKV eviction pushes raw compression to \textbf{144$\times$ (1\,KB/token)} at \textbf{99.37\%} of \texttt{bf16}.}
+\label{tab:longbench}
+\footnotesize
+\setlength{\tabcolsep}{3.3pt}
+\begin{tabular}{@{}l r c c c c c c c c c@{}}
+\toprule
+Method & B/tok (ratio) & Qasp & MFQA & Hotp & 2Wiki & Triv & PassR & GovR & LCC & \textbf{Avg (\% bf16)} \\
+\midrule
+Exact \texttt{bf16} & 147,456 ($1\times$) & 44.09 & 58.68 & 56.89 & 41.73 & 86.60 & 100.0 & 15.73 & 54.75 & \textbf{57.31} (100\%) \\
+\midrule
+StreamingLLM ($4{+}444$) & 2,064 ($71\times$) & 22.19 & 33.24 & 41.40 & 33.88 & 81.78 & 42.00 & 12.81 & 54.23 & 40.19 (70.1\%) \\
+SnapKV ($448$ tok, orthog.) & 2,064 ($71\times$) & 35.04 & 53.90 & 55.94 & 41.01 & 86.60 & 100.0 & 13.65 & 52.83 & 54.87 (95.7\%) \\
+KIVI-2 ($g{=}32$, $W{=}128$) & 27,648 ($5.3\times$) & 41.92 & 54.99 & 58.07 & 41.66 & 86.60 & 98.00 & 16.14 & 55.55 & 56.62 (98.8\%) \\
+\midrule
+\textbf{\kvbits\ (2\,KB/tok)} & \textbf{2,048 (72$\times$)} & \textbf{42.74} & \textbf{53.97} & \textbf{56.77} & \textbf{43.35} & \textbf{85.27} & \textbf{100.0} & \textbf{15.86} & \textbf{57.43} & \textbf{56.92 (99.32\%)} \\
+\textbf{\kvbits\ + SnapKV (50\%)} & \textbf{1,024 (144$\times$)} & \textbf{42.95} & \textbf{54.51} & \textbf{56.77} & \textbf{43.06} & \textbf{85.93} & \textbf{100.0} & \textbf{15.64} & \textbf{56.77} & \textbf{56.95 (99.37\%)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{32k free-running RULER and perplexity.}
+On 32,000-token free-running RULER \citep{hsieh2024ruler} (\cref{tab:ruler}, 10 trials/task), \kvbits\ scores $100\%$ on single-needle, multi-key, and multi-value retrieval ($85.0\%$ vs.\ $87.5\%$ overall, differing by a single trial on 5-hop variable tracking). On 8k post-window perplexity ($8 \times 8\text{k}$ tokens), unseen arXiv stays within $+1.48\%$ of exact \texttt{bf16} (while WikiText-2 test improves $-2.56\%$, reflecting mild in-domain adaptation from WikiText-2 train healing).
+
+\begin{table}[!ht]
+\centering
+\caption{\textbf{Qwen3-4B 32k free-running RULER and 8k post-window perplexity} (unseen arXiv and WikiText-2 test, $8\times 8\text{k}$ tokens).}
+\label{tab:ruler}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}l cccc c cc@{}}
+\toprule
+& \multicolumn{5}{c}{32,000-token RULER (free-running)} & \multicolumn{2}{c}{8k PPL (post-window)} \\
+\cmidrule(lr){2-6}\cmidrule(lr){7-8}
+Method & S-NIAH & MK-NIAH & MV-NIAH & VT (5-hop) & \textbf{Mean} & Unseen arXiv & WikiText-2 \\
+\midrule
+Exact \texttt{bf16} & 100.0\% & 100.0\% & 100.0\% & 50.0\% & 87.5\% & 11.394 & 11.775 \\
+\textbf{\kvbits\ (2\,KB/tok, 72$\times$)} & \textbf{100.0\%} & \textbf{100.0\%} & \textbf{100.0\%} & \textbf{40.0\%} & \textbf{85.0\%} & \textbf{11.563} (+1.48\%) & \textbf{11.474} ($-2.56\%$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Decode Speed, Batched Serving Throughput, and Zero-Materialization Gain}
+\label{sec:speed}
+
+\paragraph{End-to-end 32k latency and batched serving.}
+Even for a single 32k sequence, \kvbits\ decodes faster than \texttt{bf16} FlashDecoding while using $4.2$\,GB less VRAM; prefill time is identical ($12.21$ vs.\ $12.23$\,s) while peak prefill VRAM drops from $15.40$ to $11.76$\,GB. The larger payoff appears as batch size grows (\cref{tab:batch}, \cref{fig:speed}(a)): \kvbits\ stays \textbf{1.09--1.13$\times$ faster} at every batch size where \texttt{bf16} fits ($B{=}1\text{--}3$, including amortized encoding). Exact \texttt{bf16} runs out of memory at $B{=}4$ ($33.1$ tok/s max), whereas \kvbits\ serves \textbf{$B{=}64$ concurrent 32k sequences ($2.05\text{M}$ cached tokens)} in $19.02$\,GB at \textbf{66.6 tok/s}---$2.01\times$ higher peak throughput and $21\times$ larger batch size on the same GPU.
+
+\paragraph{Why attending directly in code space matters.}
+Cross-layer compression alone does not guarantee speed. In \cref{fig:speed}(b), we compare 36-layer 32k attention against a cuBLAS materialize-then-attend baseline (PiedPiperKV style \citep{piedpiperkv2026}) at the \emph{exact same} 2\,KB/token cache: a shared \texttt{bf16} latent ($1{,}024$ dims) unpacked to $K_\ell, V_\ell$ per layer before FlashDecoding. Reconstructing K/V takes $115.9$\,ms at $B{=}1$ and $2{,}102.7$\,ms at $B{=}16$. Attending directly to the 2\,KB codes takes \textbf{13.21\,ms} at $B{=}1$ (\textbf{8.77$\times$ faster}) and \textbf{232.61\,ms} at $B{=}16$ (\textbf{9.04$\times$ faster}).
+
+\begin{figure}[!ht]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize]
+  % ---- Panel (a): Batched 32k Throughput ----
+  \begin{scope}[xshift=0cm]
+    \node[font=\small\bfseries, anchor=south] at (3.2, 4.30) {(a) Qwen3-4B 32k Serving Throughput (L4 24 GB)};
+    % Axes
+    \draw[->, black!70] (0,0) -- (6.5,0) node[below, yshift=-14pt, xshift=-90pt] {Batch size $B$ (32k tokens/seq)};
+    \draw[->, black!70] (0,0) -- (0,3.95) node[left, yshift=-4pt, xshift=-4pt, font=\scriptsize] {tok/s};
+    % Grid & Y ticks (0..80 -> y=0..3.6, scale 0.045)
+    \foreach \v in {0,20,40,60,80}{
+      \pgfmathsetmacro{\yy}{\v*0.045}
+      \draw[black!10] (0,\yy) -- (6.3,\yy);
+      \draw[black!60] (-0.07,\yy) -- (0,\yy) node[left, font=\scriptsize] {\v};
+    }
+    % True log2 X positions for B = 1, 2, 3, 4, 8, 16, 32, 64: x = 0.4 + 0.9333 * log2(B)
+    \foreach \x/\lbl in {0.40/1, 1.333/2, 1.879/3, 2.267/4, 3.200/8, 4.133/16, 5.067/32, 6.000/64}{
+      \draw[black!60] (\x,-0.07) -- (\x,0) node[below, font=\scriptsize] {\lbl};
+    }
+    % OOM shading for bf16 at B >= 4
+    \fill[cMat!7] (2.07,0) rectangle (6.3,3.7);
+    \draw[cMat!65, dashed, thick] (2.07,0) -- (2.07,3.7);
+    \node[cMat!85!black, font=\scriptsize, anchor=north west, align=left] at (2.15, 3.62) {\texttt{bf16} OOM\\($B \ge 4$)};
+
+    % bf16 curve: (1,18.6), (2,27.5), (3,33.1)
+    \draw[cBF, very thick] (0.40, 0.837) -- (1.333, 1.2375) -- (1.879, 1.4895);
+    \foreach \x/\y in {0.40/0.837, 1.333/1.2375, 1.879/1.4895}{
+      \fill[cBF] (\x,\y) circle (2.2pt);
+    }
+    \node[cBF, font=\scriptsize, anchor=north west] at (0.35, 0.72) {\texttt{bf16} (max 33.1)};
+
+    % kvbits curve: (1,20.2), (2,30.9), (3,37.4), (4,42.4), (8,54.4), (16,61.1), (32,65.5), (64,66.6)
+    \draw[cKV, very thick] (0.40,0.909) -- (1.333,1.3905) -- (1.879,1.683) -- (2.267,1.908) -- (3.200,2.448) -- (4.133,2.7495) -- (5.067,2.9475) -- (6.000,2.997);
+    \foreach \x/\y in {0.40/0.909, 1.333/1.3905, 1.879/1.683, 2.267/1.908, 3.200/2.448, 4.133/2.7495, 5.067/2.9475, 6.000/2.997}{
+      \fill[cKV] (\x,\y) circle (2.3pt);
+    }
+    \node[cKV!90!black, font=\scriptsize\bfseries, anchor=south east] at (6.22, 3.12) {\kvbits: 66.6 tok/s};
+    \node[cKV!80!black, font=\scriptsize, anchor=north east] at (6.22, 2.55) {(2.05M tok, 19.0 GB)};
+  \end{scope}
+
+  % ---- Panel (b): Attention Latency vs Materialize-then-Attend (log scale) ----
+  \begin{scope}[xshift=8.2cm]
+    \node[font=\small\bfseries, anchor=south] at (3.2, 4.30) {(b) 36-Layer 32k Attention Latency (ms, log scale)};
+    \draw[->, black!70] (0,0) -- (6.5,0) node[below, yshift=-14pt, xshift=-90pt] {Batch size $B$ (all at $S{=}32\text{k}$)};
+    \draw[->, black!70] (0,0) -- (0,3.95) node[left, yshift=-4pt, xshift=-4pt, font=\scriptsize] {ms};
+    % Log10 y-axis from 10 ms (y=0.3) to 3000 ms (y=3.6): y = 0.3 + 1.33*(log10(ms) - 1)
+    \foreach \v/\yy in {10/0.30, 30/0.935, 100/1.63, 300/2.265, 1000/2.96, 3000/3.595}{
+      \draw[black!10] (0,\yy) -- (6.3,\yy);
+      \draw[black!60] (-0.07,\yy) -- (0,\yy) node[left, font=\scriptsize] {\v};
+    }
+    \foreach \x/\lbl/\hbf/\hmat/\hkv in {
+      0.8/1/0.648/1.715/0.461,
+      2.0/2/1.047/2.134/0.883,
+      3.2/4/0/2.542/1.305,
+      4.4/8/0/2.878/1.688,
+      5.6/16/0/3.390/2.118
+    }{
+      \draw[black!60] (\x,-0.07) -- (\x,0) node[below, font=\scriptsize] {\lbl};
+      \ifdim \hbf pt > 0pt
+        \fill[cBF!80] (\x-0.36, 0) rectangle (\x-0.14, \hbf);
+      \else
+        \node[cBF, font=\tiny, rotate=90, anchor=west] at (\x-0.25, 0.08) {OOM};
+      \fi
+      \fill[cMat!80] (\x-0.11, 0) rectangle (\x+0.11, \hmat);
+      \fill[cKV!90] (\x+0.14, 0) rectangle (\x+0.36, \hkv);
+    }
+    % Speedup callouts
+    \node[cKV!90!black, font=\scriptsize\bfseries] at (0.80, 1.90) {$8.8\times$};
+    \node[cKV!90!black, font=\scriptsize\bfseries] at (5.60, 3.56) {$9.0\times$};
+    % Legend
+    \fill[cBF!80] (0.2, 3.52) rectangle (0.42, 3.68); \node[anchor=west, font=\scriptsize] at (0.46, 3.60) {\texttt{bf16} FlashDecoding};
+    \fill[cMat!80] (0.2, 3.24) rectangle (0.42, 3.40); \node[anchor=west, font=\scriptsize] at (0.46, 3.32) {Materialize (2 KB/tok)};
+    \fill[cKV!90] (0.2, 2.96) rectangle (0.42, 3.12); \node[anchor=west, font=\scriptsize] at (0.46, 3.04) {\kvbits\ (2 KB/tok)};
+  \end{scope}
+\end{tikzpicture}%
+}
+\caption{\textbf{Systems performance on Qwen3-4B at $S{=}32{,}000$ on a single 24 GB NVIDIA L4.} (a) Real-model CUDA-graphed serving throughput (including amortized encoding): \kvbits\ beats FlashDecoding \texttt{bf16} at $B{=}1\text{--}3$ and scales to $B{=}64$ ($2.05\text{M}$ cached tokens) at $2.01\times$ \texttt{bf16}'s peak throughput. (b) Attention latency at matched $2{,}048$ B/token ($72\times$) cache size: attending directly in code space is \textbf{7.9--9.0$\times$ faster} than reconstructing K/V per layer.}
+\label{fig:speed}
+\end{figure}
+
+\begin{table}[!ht]
+\centering
+\caption{\textbf{Qwen3-4B batched 32k decode on one 24 GB L4} (real model, CUDA graph; \kvbits\ includes amortized 16-token encode, $0.90\text{--}1.01$ ms/step). Exact \texttt{bf16} uses a mask-free static cache dispatching FlashDecoding.}
+\label{tab:batch}
+\small
+\begin{tabular}{@{}r r ccc ccc@{}}
+\toprule
+& & \multicolumn{3}{c}{Exact \texttt{bf16} (FlashDecoding)} & \multicolumn{3}{c}{\textbf{\kvbits\ (2\,KB/tok, $72\times$ raw / $56\times$ total)}} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+$B$ & Cached tok & Latency (ms) & Throughput & VRAM & Latency (ms) & Throughput & VRAM \\
+\midrule
+1 & 32k & 53.73 & 18.6 tok/s & 12.87 GB & \textbf{49.49} ($1.09\times$) & \textbf{20.2 tok/s} & \textbf{8.70 GB} \\
+2 & 64k & 72.66 & 27.5 tok/s & 17.59 GB & \textbf{64.66} ($1.12\times$) & \textbf{30.9 tok/s} & \textbf{8.88 GB} \\
+3 & 96k & 90.67 & 33.1 tok/s & 22.31 GB & \textbf{80.26} ($1.13\times$) & \textbf{37.4 tok/s} & \textbf{9.16 GB} \\
+4 & 128k & OOM & -- & -- & \textbf{94.28} & \textbf{42.4 tok/s} & \textbf{9.33 GB} \\
+8 & 256k & OOM & -- & -- & \textbf{147.06} & \textbf{54.4 tok/s} & \textbf{10.06 GB} \\
+16 & 512k & OOM & -- & -- & \textbf{262.04} & \textbf{61.1 tok/s} & \textbf{11.50 GB} \\
+32 & 1.02M & OOM & -- & -- & \textbf{488.73} & \textbf{65.5 tok/s} & \textbf{13.28 GB} \\
+\textbf{64} & \textbf{2.05M} & OOM & -- & $\approx 310$ GB & \textbf{961.07} & \textbf{66.6 tok/s} ($2.01\times$) & \textbf{19.02 GB} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Free-Running Generation and Capacity Baselines on Qwen3-0.6B}
+\label{sec:qwen06b}
+
+To stress-test multi-token generation directly, we run a held-out 32k free-running copy benchmark on Qwen3-0.6B-Base ($56\times$ raw, $45.7\times$ total; 40 prompts, 120 unseen arXiv spans per phase, plus 20 open-text continuations). In \textbf{Phase A}, the model must freely copy a 48-token span planted deep inside the 32k prompt. In \textbf{Phase B}, the model reads new spans through its own compressed cache past position $32{,}000$ and recalls them once they leave the exact window. We report normalized edit similarity ($1 - d_{\mathrm{edit}}/48$), the fraction of \texttt{bf16}'s gain over the exact window preserved ($\mathrm{Kept}$), open-text KL to \texttt{bf16} (with its ratio to the window-only KL), and on paired 32k copy probes: \textbf{Prefix/48} (tokens matched before the first wrong token), \textbf{Slips/100} (first-mismatch rate per 100 generated tokens across spans), and \textbf{filler KL} (KL to \texttt{bf16} on non-copied text).
+
+\cref{tab:qwen06b} highlights two gains from sharding and KL healing. First, real-model 32k decode drops from $30.9$\,ms to \textbf{14.9\,ms} (\textbf{1.44$\times$ faster} than \texttt{bf16}'s $21.5$\,ms) in $1.72$\,GB VRAM (vs.\ $4.96$\,GB \texttt{bf16}). Second, Phase A recall jumps from $0.54$ (frozen MSE) to \textbf{0.916} (median $48/48$ exact tokens, with no late-prompt drop), while 384-token open-text KL stays at $0.048$ nats ($12.4\times$ closer to \texttt{bf16} than the window alone). On 60 paired 32k copy-slip prompts, our sharded model reaches \textbf{0.71} slips/100 ($72.2\%$ perfect spans), beating a dense $r{=}4{,}096$ healed model ($0.87$ slips/100, $28.7$\,ms step, $2.36$\,GB VRAM) at $2\times$ faster attention and $2.4\times$ smaller codec state ($0.43$\,GB, paid back after $3{,}795$ tokens).
+
+\begin{table}[!ht]
+\centering
+\caption{\textbf{Qwen3-0.6B-Base 32k free-running generation} (real decode kernel, CUDA graph incl.\ encode, L4 batch 1). \texttt{frozen W} is evaluated on \texttt{gen} (20 prompts); \kvbits, \texttt{bf16}, and window on held-out \texttt{gen2} (40 prompts, 120 spans/phase).}
+\label{tab:qwen06b}
+\footnotesize
+\setlength{\tabcolsep}{3.8pt}
+\begin{tabular}{@{}l cc cccc@{}}
+\toprule
+Method & Step (ms) & VRAM & Phase A (sim/perf/Kept) & Phase B (sim/perf/Kept) & Open KL (ratio) & Slips/100 \\
+\midrule
+Exact \texttt{bf16} & 21.5 & 4.96 GB & 0.887 / 80\% / 1.000 & 0.954 / 95\% / 1.000 & 0.000 (0.000) & 0.43 \\
+Window only ($4{+}128$) & -- & -- & 0.044 / \phantom{0}0\% / 0.000 & 0.041 / \phantom{0}0\% / 0.000 & 0.598 (1.000) & -- \\
+\midrule
+Frozen W (dense 4k, MSE) & 30.9 & 2.11 GB & 0.523 / 18\% / 0.54\phantom{0} & 0.508 / 15\% / 0.52\phantom{0} & 0.047 (0.090) & 3.03 \\
+\textbf{\kvbits\ (2\,KB/tok, 45.7$\times$)} & \textbf{14.9} ($1.44\times$) & \textbf{1.72 GB} & \textbf{0.816 / 64\% / 0.916} & \textbf{0.723 / 45\% / 0.746} & \textbf{0.048 (0.081)} & \textbf{0.71} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Why per-layer methods cannot reach 2\,KB/token.}
+Even before KL healing, on 80 held-out 32k arXiv copy prompts (measuring $\mathrm{Lost}$, the fraction of retrieval NLL lost relative to \texttt{bf16}), our shared code ($2.5$\,KB/token total at 32k including the 132 exact sink/window tokens) loses only $\mathrm{Lost} = 0.078$ (32k PPL $10.90$ vs.\ $10.30$ exact). In the same whitened frame, per-layer baselines fall far short: product quantization \citep{jegou2011pq,zhang2024pqcache} collapses even at $8.5$\,KB/token ($\mathrm{Lost} = 0.97$) because k-means centroids shrink fine key details; StreamingLLM at matched $2.5$\,KB/token loses $\mathrm{Lost} = 0.94$; Lexico-style sparse coding \citep{kim2024lexico} still loses $0.38$ at $9.4$\,KB/token ($3.75\times$ our total bytes); and KIVI-2 matches our retrieval only at $21.9$\,KB/token ($8.7\times$ our total bytes, $\mathrm{Lost} = 0.103$).
+
+\subsection{Cross-Architecture Scaling: Meta-Llama-3.1-8B-Instruct}
+\label{sec:llama}
+
+Does the 2\,KB token generalize beyond Qwen3? We test \textbf{Meta-Llama-3.1-8B-Instruct} \citep{dubey2024llama3}, which differs in two key ways: it has no QK-norm and uses piecewise Llama-3 RoPE frequencies. Keeping the exact same cyclic-sector setup ($r{=}4{,}096$, $r_{\mathrm{layer}}{=}1{,}536$, $g{=}256$) compresses each token $64\times$ raw to 2\,KB, while the folded codec takes only \textbf{403.4\,MB ($2.5\%$ of model weights)}, paid back after $3{,}075$ tokens. Notably, KL healing converges even lower than on Qwen3-4B ($0.0259$ repeat KL, $0.0376$ filler KL after $3{,}600$ steps), suggesting that larger models have at least as much cross-layer redundancy.
+
+\paragraph{Accuracy and serving throughput.}
+As shown in \cref{tab:llama_acc}, \kvbits\ retains \textbf{98.83\%} of exact \texttt{bf16} on 8-task LongBench ($58.39$ vs.\ $59.08$ across 400 prompts, truncated at $24\text{k}$ so eager \texttt{bf16} prefill activations fit on a 24\,GB L4 via 4k-chunked prefill)---outperforming matched-memory SnapKV ($57.24$, $96.9\%$; $+3.63$ on Qasper, $+2.84$ on GovReport, $+3.39$ on LCC)---and matches exact \texttt{bf16} on 32k free-running RULER ($85.0\%$ vs.\ $82.5\%$, scoring $100\%$ on all three needle tasks). Even in eager PyTorch, \kvbits\ completes all 400 LongBench prompts $1.12\times$ faster than \texttt{bf16} ($47.2$ vs.\ $53.0$\,min). For batched 32k serving on a single 24\,GB L4 (\cref{tab:llama_batch}), exact \texttt{bf16} runs out of memory at $B{=}2$ ($13.0$\,tok/s max), while \kvbits\ is \textbf{1.05$\times$ faster} at $B{=}1$ and scales to \textbf{$B{=}32$ concurrent 32k sequences ($1.02\text{M}$ cached tokens)} at \textbf{68.2\,tok/s}---\textbf{5.25$\times$ higher peak throughput} and \textbf{32$\times$ larger batch size}.
+
+\begin{table}[!ht]
+\centering
+\caption{\textbf{Meta-Llama-3.1-8B-Instruct accuracy at 2\,KB/token ($64\times$ raw compression, 2.5\% codec overhead):} official 8-task LongBench ($400$ prompts/arm) and 32k free-running RULER ($40$ prompts/arm).}
+\label{tab:llama_acc}
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}l cccccccc c cccc c@{}}
+\toprule
+& \multicolumn{9}{c}{Official 8-task LongBench} & \multicolumn{5}{c}{32k RULER} \\
+\cmidrule(lr){2-10}\cmidrule(lr){11-15}
+Method & Qasp & MFQA & Hotp & 2Wiki & Triv & PassR & GovR & LCC & \textbf{Avg} & S & MK & MV & VT & \textbf{Mean} \\
+\midrule
+Exact \texttt{bf16} & 46.74 & 58.93 & 59.75 & 45.72 & 89.75 & 100.0 & 18.50 & 53.25 & \textbf{59.08} & 100 & 100 & 100 & 30 & \textbf{82.5\%} \\
+SnapKV ($500$ tok, orthog.) & 40.83 & 58.08 & 58.82 & 43.82 & 89.79 & 100.0 & 14.81 & 51.74 & 57.24 & -- & -- & -- & -- & -- \\
+\textbf{\kvbits\ (64$\times$)} & \textbf{44.46} & \textbf{57.14} & \textbf{59.75} & \textbf{43.26} & \textbf{89.77} & \textbf{100.0} & \textbf{17.65} & \textbf{55.13} & \textbf{58.39} & \textbf{100} & \textbf{100} & \textbf{100} & \textbf{40} & \textbf{85.0\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[!ht]
+\centering
+\caption{\textbf{Meta-Llama-3.1-8B-Instruct batched 32k decode on one 24\,GB L4} (real model, CUDA graph; \kvbits\ includes amortized 16-token encode, $0.66\text{--}0.68$\,ms/step). Exact \texttt{bf16} OOMs at $B{=}2$; \kvbits\ serves $32\times$ more concurrent sequences at $5.25\times$ peak throughput.}
+\label{tab:llama_batch}
+\footnotesize
+\begin{tabular}{@{}r r ccc ccc@{}}
+\toprule
+& & \multicolumn{3}{c}{Exact \texttt{bf16} (FlashDecoding)} & \multicolumn{3}{c}{\textbf{\kvbits\ (2\,KB/tok, $64\times$ raw, 2.5\% codec)}} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+$B$ & Cached tok & Latency (ms) & Throughput & VRAM & Latency (ms) & Throughput & VRAM \\
+\midrule
+1 & 32k & 76.80 & 13.0 tok/s & 20.36 GB & \textbf{73.38} ($1.05\times$) & \textbf{13.6 tok/s} & \textbf{16.66 GB} \\
+2 & 64k & OOM & -- & -- & \textbf{88.05} & \textbf{22.7 tok/s} & \textbf{16.84 GB} \\
+4 & 128k & OOM & -- & -- & \textbf{112.85} & \textbf{35.4 tok/s} & \textbf{17.20 GB} \\
+8 & 256k & OOM & -- & -- & \textbf{158.58} & \textbf{50.4 tok/s} & \textbf{17.72 GB} \\
+16 & 512k & OOM & -- & -- & \textbf{258.10} & \textbf{62.0 tok/s} & \textbf{19.12 GB} \\
+\textbf{32} & \textbf{1.02M} & OOM & -- & $\approx 150$\,GB & \textbf{469.41} & \textbf{68.2 tok/s} ($5.25\times$) & \textbf{21.92 GB} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =============================================================================
+\section{Analysis and Ablations}
+\label{sec:ablations}
+
+\subsection{Bit-Width Bracketing: Why \texttt{int4} Is the Sweet Spot}
+\label{sec:ablation_bits}
+
+Can we compress further by storing 2-bit or binary ($\pm 1$) codes? \cref{tab:bits} compares \texttt{int1} ($M{=}2$), \texttt{int2} ($M{=}4$), and \texttt{int4} ($M{=}16$) at identical $(r{=}4{,}096, r_{\mathrm{layer}}{=}1{,}536, g{=}256)$ under the same 600-step KL healing recipe on Qwen3-0.6B-Base (20 paired 32k DEV prompts). Dropping below \texttt{int4} falls off a sharp retrieval cliff: \texttt{int2} increases copy slips $5.7\times$ ($1.28 \to 7.35$, perfect spans $57\% \to 5\%$) and \texttt{int1} increases slips $20\times$ ($25.86$, $0\%$ perfect). At \texttt{int4}, a shared code already operates at $0.22\text{--}0.29$ bits per KV scalar---right at the rate-distortion knee for preserving 32k post-RoPE keys across all layers. Conversely, in the opposite direction at matched $1{,}024$ B/token, $2{,}048$ \texttt{int4} variables strongly beat $1{,}024$ \texttt{int8} variables (4k copy $0.68$ vs.\ $0.48$, PPL $12.95$ vs.\ $13.32$): directions beat precision above 4 bits, while keeping bytes equal with \texttt{int1} codes would bloat $(E, D)$ and decode projections $4\times$. Thus \texttt{int4} is cleanly bracketed on both sides ($\texttt{int1} < \texttt{int2} \ll \texttt{int4} > \texttt{int8}$).
+
+\begin{table}[!ht]
+\centering
+\caption{\textbf{Bit-width ablation at fixed $(r{=}4{,}096, r_{\mathrm{layer}}{=}1{,}536, g{=}256)$} (Qwen3-0.6B-Base, 600 steps, 20 paired 32k DEV prompts).}
+\label{tab:bits}
+\small
+\begin{tabular}{@{}l r c c c c@{}}
+\toprule
+Code precision & B/tok (raw ratio) & Train repeats KL & 32k slips / 100 [95\% CI] & Prefix / 48 & Perfect spans \\
+\midrule
+Exact \texttt{bf16} & 114,688 ($1\times$) & 0.000 & 0.49 [0.22, 0.83] & 40.7 & 80\% \\
+\textbf{\texttt{int4} ($M{=}16$)} & \textbf{2,048 (56$\times$)} & \textbf{0.083} & \textbf{1.28 [0.79, 1.92]} & \textbf{33.5} & \textbf{57\%} \\
+\texttt{int2} ($M{=}4$) & 1,024 ($112\times$) & 0.273 & 7.35 [5.06, 10.63] & 12.0 & \phantom{0}5\% \\
+\texttt{int1} ($M{=}2$) & 512 ($224\times$) & 0.834 & 25.86 [18.58, 36.14] & \phantom{0}2.9 & \phantom{0}0\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Per-Layer Read Width, Cyclic Sectors, and Block Skipping}
+\label{sec:ablation_width}
+
+\cref{tab:width} pairs exact (zero-skipping) 28-layer decode attention latency on Qwen3-0.6B with 600-step 32k DEV copy accuracy across per-layer read widths $r_{\mathrm{layer}}$ and open vs.\ cyclic ring-buffer layouts (all at the same 2\,KB/token total cache $r{=}4{,}096$). Three findings stand out:
+\begin{enumerate}
+  \item \textbf{Sharding beats dense on both speed and accuracy.} Full-width $r_{\mathrm{layer}}{=}4{,}096$ reads $4{,}096$ B/tok/layer ($0.75\times$ \texttt{bf16}) and scores $1.50$ slips/100 ($52\%$ perfect). Sharding to $r_{\mathrm{layer}}{=}1{,}536$ accelerates attention by $2.7\times$ ($2.06\times$ faster than \texttt{bf16}) while improving accuracy.
+  \item \textbf{Cyclic sectors significantly outperform open bands.} Wrapping the local slice modulo $r{-}g$ cuts copy slips by \textbf{30\%} at $r_{\mathrm{layer}}{=}1{,}024$ ($1.66 \to 1.16$ at matched $\text{lr}{=}10^{-3}$, paired 95\% CI $[-1.09, -0.07]$, one-sided paired bootstrap $p{=}0.012$; $1.14$ at $\text{lr}{=}2{\times}10^{-3}$) and by \textbf{34\%} at $r_{\mathrm{layer}}{=}1{,}536$ ($1.28 \to 0.84$ at matched $\text{lr}{=}2{\times}10^{-3}$, paired 95\% CI $[-0.94, -0.01]$, $p{=}0.024$), raising perfect spans from $57\%$ to $68.3\%$ and beating 1,800-step dense $4{,}096$ ($0.87$ slips/100) in one-third the steps. In the Triton kernel, wrapping adds \textbf{0.00\,ms} overhead (36-layer 32k CUDA-graphed microbenchmark on L4: $12.14$ vs.\ $12.16$\,ms).
+  \item \textbf{Width choice ($1{,}536$ vs.\ $1{,}024$).} Cyclic $r_{\mathrm{layer}}{=}1{,}024$ already beats open $r_{\mathrm{layer}}{=}1{,}536$ ($1.14$ vs.\ $1.28$ at matched $\text{lr}{=}2{\times}10^{-3}$) at $2.50\times$ faster attention and $33\%$ smaller codec weights, while cyclic $r_{\mathrm{layer}}{=}1{,}536$ sits at the clear accuracy knee ($0.84$ vs.\ $1.14$ slips/100, $68.3\%$ vs.\ $60.0\%$ perfect; confirmed on Llama-3.1-8B at 1,200 steps: repeat KL $0.0296$ vs.\ $0.0337$, filler KL $0.0439$ vs.\ $0.0479$).
+\end{enumerate}
+
+We also tested accelerating dense $r{=}4{,}096$ via Pass-2 block skipping (skipping 32-token blocks whose max-head probability mass falls below $\epsilon$). At exact precision ($\epsilon{=}10^{-5}$), $98.7\%$ of blocks remain active across 16 query heads (no speedup). At $\epsilon{=}10^{-3}$, $31.9\%$ of blocks remain and 1-step KL increases by only $0.0020$ nats, matching \texttt{bf16} speed---yet free-running 48-token Phase A similarity drops sharply from $0.830$ to $0.688$. Sector sharding avoids this accuracy trap completely.
+
+\begin{table}[!ht]
+\centering
+\caption{\textbf{Exact decode speed and 32k accuracy vs.\ per-layer read width $r_{\mathrm{layer}}$ and topology} (Qwen3-0.6B-Base, $r{=}4{,}096$ = 2\,KB/tok, 600 steps, 20 paired 32k DEV prompts; 28-layer attention latency, batch 1, L4, zero skipping). Each open vs.\ cyclic pair uses matched learning rates ($\text{lr}{=}10^{-3}$ for $1{,}024$; $\text{lr}{=}2{\times}10^{-3}$ for $1{,}536$ and $4{,}096$; cyclic $1{,}024$ reaches $1.14$ slips/100 at $\text{lr}{=}2{\times}10^{-3}$).}
+\label{tab:width}
+\footnotesize
+\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{@{}l r cc cc ccc@{}}
+\toprule
+Layout ($r_{\mathrm{layer}}$) & HBM/layer & 32k attn & vs.\ \texttt{bf16} & 128k attn & vs.\ \texttt{bf16} & Slips/100 [95\% CI] & Prefix/48 & Perfect \\
+\midrule
+Exact \texttt{bf16} & 4,096 B/tok & 14.67 ms & 1.00$\times$ & 57.20 ms & 1.00$\times$ & 0.49 [0.22, 0.83] & 40.7 & 80.0\% \\
+\midrule
+Open band (1,024) & 1,024 B/tok & 5.87 ms & 2.50$\times$ & 21.52 ms & 2.66$\times$ & 1.66 [1.09, 2.39] & 30.7 & 48.0\% \\
+Cyclic sector (1,024) & 1,024 B/tok & \textbf{5.87 ms} & \textbf{2.50$\times$} & \textbf{21.52 ms} & \textbf{2.66$\times$} & 1.16 [0.76, 1.65] & 34.0 & 60.0\% \\
+\midrule
+Open band (1,536) & 1,536 B/tok & 7.12 ms & 2.06$\times$ & 29.79 ms & 1.92$\times$ & 1.28 [0.79, 1.92] & 33.5 & 57.0\% \\
+\textbf{Cyclic sector (1,536)} & \textbf{1,536 B/tok} & \textbf{7.12 ms} & \textbf{2.06$\times$} & \textbf{29.79 ms} & \textbf{1.92$\times$} & \textbf{0.84 [0.49, 1.23]} & \textbf{37.2} & \textbf{68.3\%} \\
+\midrule
+Dense (4,096) & 4,096 B/tok & 19.48 ms & 0.75$\times$ & 71.32 ms & 0.80$\times$ & 1.50 [1.24, 1.78] & 31.8 & 52.0\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Healing Ingredients and Position-Horizon Diagnosis}
+\label{sec:ablation_heal}
+
+On 60 paired 32k DEV prompts (Qwen3-0.6B), removing repeat-copy supervision raises 600-step slips/100 from $1.50$ to $1.93$ (vs.\ $3.03$ frozen MSE and $0.43$ \texttt{bf16}); training longer ($1{,}800$ steps) with global+band sharding and position jumps lowers slips to $0.71$. Diagnosing an initial gap between Phase A ($0.925$ sim) and Phase B ($0.662$ sim at positions $32{,}000\text{--}32{,}192$) revealed a clean position-boundary effect rather than closed-loop drift: moving the same exact-prefill spans back to position $30{,}000$ raised perfect recall from $25\%$ to $58\%$, because $S_{\mathrm{pos}}{=}32{,}768$ never placed repeat sources above $30{,}720$. Extending $S_{\mathrm{pos}}$ to $36{,}864$ for $+400$ steps raised DEV Phase B from $28\%$ to $61\%$ perfect ($0.828$ sim) and was applied from step 0 on Qwen3-4B.
+
+% =============================================================================
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Per-layer KV quantization and eviction.}
+KIVI \citep{liu2024kivi} and KVQuant \citep{hooper2024kvquant} quantize keys per-channel and values per-token down to 2 bits, preserving accuracy at $5\text{--}8\times$ compression. Eviction methods such as StreamingLLM \citep{xiao2024streamingllm}, H2O \citep{zhang2023h2o}, and SnapKV \citep{li2024snapkv} discard tokens to fit fixed memory budgets, sacrificing recall of evicted context; our approach is orthogonal to eviction and can compress whatever tokens an eviction policy retains. PQCache \citep{zhang2024pqcache} and Lexico \citep{kim2024lexico} compress per-layer KV vectors via product quantization or sparse coding, whereas \kvbits\ shares one code across all layers and attends in code space.
+
+\paragraph{Latent and cross-layer KV compression.}
+Multi-Head Latent Attention (MLA; \citealt{liu2024deepseekv2}) compresses keys and values into a per-layer latent during pretraining and absorbs up-projections into query/output matrices---the same algebraic absorption \kvbits\ generalizes across \emph{all $L$ layers} post-hoc onto pretrained GQA models in \texttt{int4}. MiniCache \citep{liu2024minicache} merges adjacent layers' caches ($\sim 2\times$ compression). Most closely related are KVTC \citep{staniszewski2026kvtc} ($16\text{--}40\times$ via cross-layer PCA, DP quantization, and DEFLATE, but storage-only) and PiedPiperKV \citep{piedpiperkv2026} ($27\text{--}47\times$ cross-layer latent with self-distillation, but reconstructing K/V per layer at $1.6\text{--}2.3\times$ decode slowdown). \kvbits\ achieves higher compression ($56\text{--}72\times$), avoids materialization entirely, and runs \emph{faster} than \texttt{bf16}.
+
+% =============================================================================
+\section{Discussion, Limitations, and Future Work}
+\label{sec:discussion}
+
+\paragraph{Limitations.}
+(1) \kvbits\ computes exact prefill attention while encoding tokens, so prefill latency matches \texttt{bf16} (while peak prefill VRAM drops by $3.6$\,GB on Qwen3-4B). (2) The folded codec adds fixed parameter overhead ($453.8$\,MB on Qwen3-4B, $5.6\%$; $403.4$\,MB on Llama-3.1-8B, $2.5\%$; paid back after $\approx 3{,}100$ tokens), negligible for long-context or batched serving but not sub-3k single prompts. Reading $(W_K, W_V)$ costs $227$\,MB/step ($<0.8$\,ms on L4, $<0.08$\,ms on H100) and amortizes across $B$, so the $2.67\times$ bandwidth win transfers directly to A100/H100. (3) Post-RoPE coding scopes accuracy to the healed horizon $S_{\mathrm{pos}}$ (extending to 128k simply sets $S_{\mathrm{pos}} > 128\text{k}$ offline); testing on 32B--70B models and reasoning traces remains future work. (4) Eager PyTorch \texttt{model.generate()} still incurs Python dispatch overhead; wrapping the decode loop in a built-in CUDA graph is straightforward engineering.
+
+\paragraph{Future work.}
+(1) \emph{Native long-context training:} while the 2\,KB token makes million-token caches practical at inference, models are rarely trained at such lengths. Integrating our shared cyclic-sector cache and straight-through \texttt{int4} quantization into pretraining or long-context continual pretraining---a cross-layer generalization of MLA---would let models learn natively at extreme contexts while inheriting zero-materialization inference. (2) \emph{Online decoder adaptation:} because $D_\ell$ is linear in the stored codes $z_t$, \kvbits\ admits closed-form server-side updates of $D_\ell$ via running sufficient statistics without re-encoding cached tokens, enabling continual test-time domain adaptation.
+
+\clearpage
+\bibliography{refs}
+
+\end{document}

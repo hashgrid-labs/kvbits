@@ -1,0 +1,59 @@
+{
+ "model": "Llama-3.1-8B-Instruct",
+ "S": 32000,
+ "pair": "band1536",
+ "bf16": {
+  "1": {
+   "ms": 76.79,
+   "tok_s": 13.0,
+   "mem_GB": 20.36
+  },
+  "2": {
+   "oom": "OOM"
+  }
+ },
+ "kvbits": {
+  "1": {
+   "graph_ms": 72.47,
+   "enc_amort_ms": 0.71,
+   "total_ms": 73.19,
+   "tok_s": 13.7,
+   "mem_GB": 16.66
+  },
+  "2": {
+   "graph_ms": 87.2,
+   "enc_amort_ms": 0.67,
+   "total_ms": 87.87,
+   "tok_s": 22.8,
+   "mem_GB": 16.84
+  },
+  "4": {
+   "graph_ms": 112.04,
+   "enc_amort_ms": 0.69,
+   "total_ms": 112.73,
+   "tok_s": 35.5,
+   "mem_GB": 17.2
+  },
+  "8": {
+   "graph_ms": 157.83,
+   "enc_amort_ms": 0.69,
+   "total_ms": 158.52,
+   "tok_s": 50.5,
+   "mem_GB": 17.72
+  },
+  "16": {
+   "graph_ms": 250.51,
+   "enc_amort_ms": 0.68,
+   "total_ms": 251.19,
+   "tok_s": 63.7,
+   "mem_GB": 19.12
+  },
+  "32": {
+   "graph_ms": 466.07,
+   "enc_amort_ms": 0.69,
+   "total_ms": 466.76,
+   "tok_s": 68.6,
+   "mem_GB": 21.92
+  }
+ }
+}

@@ -1,0 +1,31 @@
+{
+ "S": 32000,
+ "layers": 36,
+ "rows": {
+  "1": {
+   "bf16_attn_ms": 18.28,
+   "materialize_attn_ms": 115.91,
+   "kvbits_attn_ms": 13.21
+  },
+  "2": {
+   "bf16_attn_ms": 36.43,
+   "materialize_attn_ms": 239.32,
+   "kvbits_attn_ms": 27.42
+  },
+  "4": {
+   "bf16_attn_ms": "OOM",
+   "materialize_attn_ms": 485.2,
+   "kvbits_attn_ms": 56.98
+  },
+  "8": {
+   "bf16_attn_ms": "OOM",
+   "materialize_attn_ms": 867.21,
+   "kvbits_attn_ms": 110.5
+  },
+  "16": {
+   "bf16_attn_ms": "OOM",
+   "materialize_attn_ms": 2102.68,
+   "kvbits_attn_ms": 232.61
+  }
+ }
+}

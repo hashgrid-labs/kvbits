@@ -1,0 +1,29 @@
+{
+ "bf16": {
+  "prefill_s": 31.13,
+  "graph_ms": 215.1,
+  "mem_GB": 12.98,
+  "peak_GB": 17.69
+ },
+ "kvbits_band1536": {
+  "prefill_s": 12.21,
+  "graph_ms": 47.95,
+  "encode_16_ms": 14.66,
+  "graph_plus_enc_ms": 48.86,
+  "mem_GB": 8.7,
+  "peak_GB": 11.76,
+  "folded_MB": 453.8
+ },
+ "bf16_fair": {
+  "prefill_s": 12.23,
+  "graph_ms": 53.49,
+  "mem_GB": 12.86,
+  "peak_GB": 15.4
+ },
+ "ppl_8k": {
+  "wikitext_bf16": 11.775,
+  "wikitext_kvbits": 11.474,
+  "arxiv_bf16": 11.394,
+  "arxiv_kvbits": 11.563
+ }
+}

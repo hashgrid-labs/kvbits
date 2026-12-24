@@ -1,0 +1,47 @@
+{
+ "W": "trained pair band1536_ext (sha a456ae0187fa9931): E and D trained by KL to the exact cache, 400 steps, 3,276,800 tokens of wikitext-train, python, own samples, the last 2048 of each 8,192 repeating earlier passages; from online_v4096_calib425984x32768p2_doc8192_decay1_frozen426k_warm; never updated, never saw arXiv; no write-time search",
+ "split": "dev",
+ "seed": 10,
+ "lo": 1400000,
+ "hi": 1600000,
+ "n": 10,
+ "P": 32000,
+ "sinks": 4,
+ "window": 128,
+ "block": 16,
+ "seg": 64,
+ "cue": 16,
+ "free": 48,
+ "open": 384,
+ "sha": {
+  "genrun.py": "cc77582bfd2be205",
+  "decode_kernel.py": "fd511baed3216a13",
+  "anneal_cuda.py": "99764f5d0b3860b0",
+  "common.py": "19ee48ec64da7a92",
+  "shared.py": "384580675a3a0c77",
+  "codes.py": "76f76dba399d34b3"
+ },
+ "arm": "codes",
+ "ms_per_token": 58.60607326030731,
+ "ms_by_repeat": [
+  58.34975093603134,
+  58.63005667924881,
+  58.45925956964493,
+  58.71453881263733
+ ],
+ "graph_ms": 13.84540843963623,
+ "encode_ms_per_block": 17.490506172180176,
+ "prefill_s": 4.200394630432129,
+ "mem_bytes": {
+  "weights": 1192114688,
+  "W and encoder": 412365312,
+  "cache and buffers": 87919104,
+  "W alone": 176160768,
+  "codes": 67108864,
+  "window": 15138816,
+  "prefill peak": 5354994176,
+  "generation peak": 1716847104
+ },
+ "nvidia_smi_MiB": "75256, 2040",
+ "nvidia_smi_after_empty_MiB": "75256, 2016"
+}

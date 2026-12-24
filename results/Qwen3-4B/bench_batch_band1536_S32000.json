@@ -1,0 +1,83 @@
+{
+ "model": "Qwen3-4B",
+ "S": 32000,
+ "pair": "band1536",
+ "bf16": {
+  "1": {
+   "ms": 53.26,
+   "tok_s": 18.8,
+   "mem_GB": 12.87
+  },
+  "2": {
+   "ms": 72.32,
+   "tok_s": 27.7,
+   "mem_GB": 17.59
+  },
+  "3": {
+   "ms": 90.28,
+   "tok_s": 33.2,
+   "mem_GB": 22.31
+  },
+  "4": {
+   "oom": "OOM"
+  }
+ },
+ "kvbits": {
+  "1": {
+   "graph_ms": 47.92,
+   "enc_amort_ms": 0.95,
+   "total_ms": 48.86,
+   "tok_s": 20.5,
+   "mem_GB": 8.7
+  },
+  "2": {
+   "graph_ms": 63.5,
+   "enc_amort_ms": 0.93,
+   "total_ms": 64.43,
+   "tok_s": 31.0,
+   "mem_GB": 8.88
+  },
+  "3": {
+   "graph_ms": 78.66,
+   "enc_amort_ms": 0.92,
+   "total_ms": 79.59,
+   "tok_s": 37.7,
+   "mem_GB": 9.16
+  },
+  "4": {
+   "graph_ms": 92.33,
+   "enc_amort_ms": 0.93,
+   "total_ms": 93.26,
+   "tok_s": 42.9,
+   "mem_GB": 9.24
+  },
+  "8": {
+   "graph_ms": 143.37,
+   "enc_amort_ms": 0.92,
+   "total_ms": 144.29,
+   "tok_s": 55.4,
+   "mem_GB": 9.96
+  },
+  "16": {
+   "graph_ms": 246.23,
+   "enc_amort_ms": 0.93,
+   "total_ms": 247.16,
+   "tok_s": 64.7,
+   "mem_GB": 11.4
+  },
+  "32": {
+   "graph_ms": 467.06,
+   "enc_amort_ms": 0.92,
+   "total_ms": 467.98,
+   "tok_s": 68.4,
+   "mem_GB": 13.18
+  },
+  "64": {
+   "graph_ms": 898.36,
+   "enc_amort_ms": 0.97,
+   "total_ms": 899.32,
+   "tok_s": 71.2,
+   "mem_GB": 18.92
+  }
+ }
+}
