@@ -10,9 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="paper/main.pdf"><img src="https://img.shields.io/badge/Paper-PDF-ff2d55.svg" alt="Paper PDF" /></a>
+  <a href="https://arxiv.org/abs/2612.40502"><img src="https://img.shields.io/badge/arXiv-2612.40502-ff2d55.svg" alt="arXiv:2612.40502" /></a>
+  <a href="paper/main.pdf"><img src="https://img.shields.io/badge/Paper-PDF-111110.svg" alt="Paper PDF" /></a>
   <a href="https://github.com/hashgrid-labs/kvbits/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/Codecs-v0.1.0-0a84ff.svg" alt="Pretrained Codecs" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-111110.svg" alt="License: MITNC-1.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-66655f.svg" alt="License: MITNC-1.0" /></a>
 </p>
 
 ---
@@ -160,11 +161,14 @@ python3 tests/test_decode_kernel.py   # Triton kernel vs fp32 reference across o
 
 ```bibtex
 @article{bicsi2026kvbits,
-  title   = {The 2KB Token: Attending Directly to a Shared Cross-Layer KV Cache},
-  author  = {Lucian Bicsi},
-  journal = {arXiv preprint},
-  year    = {2026},
-  url     = {https://github.com/hashgrid-labs/kvbits}
+  title         = {The 2KB Token: Attending Directly to a Shared Cross-Layer KV Cache},
+  author        = {Lucian Bicsi},
+  journal       = {arXiv preprint arXiv:2612.40502},
+  year          = {2026},
+  eprint        = {2612.40502},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2612.40502}
 }
 ```
 
