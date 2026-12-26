@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>72× smaller LLM KV caches. Faster than <code>bf16</code> and 99.3% lossless.</strong><br />
-  Up to 64 concurrent 32k contexts on a single 24 GB GPU.
+  Up to 160 simultaneous 32k contexts during decode on a single 24 GB GPU.
 </p>
 
 <p align="center">
@@ -45,8 +45,10 @@ Long-context LLM inference is bottlenecked by the KV cache. On Qwen3-4B (36 laye
 
 | Model | Exact `bf16` FlashDecoding | **KVBits (2 KB/tok)** | Speedup / Capacity |
 | :--- | :--- | :--- | :--- |
-| **Qwen3-4B** | `B=1`: 18.6 tok/s · `B=3` max: 33.1 tok/s (22.3 GB) · `B=4` OOM | `B=1`: **20.2 tok/s** · `B=3`: **37.4 tok/s** · **`B=64`: 66.6 tok/s (19.0 GB)** | **1.09–1.13×** matched · **2.01×** peak · **21× batch (2.05M tok)** |
-| **Llama-3.1-8B** | `B=1` max: 13.0 tok/s (20.4 GB) · `B=2` OOM | `B=1`: **13.6 tok/s** · **`B=32`: 68.2 tok/s (21.9 GB)** | **1.05×** matched · **5.25×** peak · **32× batch (1.02M tok)** |
+| **Qwen3-4B** | `B=1`: 18.8 tok/s · `B=3`: 33.2 tok/s · `B=4` OOM | `B=1`: 20.4 tok/s · Peak 65.6 tok/s at `B=64` · **`B=160`**: 62.1 tok/s (22.95 GB) | **1.98×** peak · **53.3×** batch (5.12M tokens) |
+| **Llama-3.1-8B** | `B=1`: 13.0 tok/s · `B=2` OOM | `B=1`: 13.7 tok/s · **`B=75`**: 68.5 tok/s peak (23.13 GB) | **5.27×** peak · **75×** batch (2.40M tokens) |
+
+We timed CUDA Graph replay on populated caches and included amortized encoding for KVBits. Memory is the live PyTorch allocation before capture. We fixed a reference cycle that kept earlier batches in memory, then checked the decode limits in fresh processes. Qwen ran out of memory at 161 requests and Llama at 76. Prefill can require more memory. [Capacity runs and reproduction instructions](results/capacity/README.md).
 
 Attending directly in code space is **7.9–9.0× faster** than reconstructing `K`/`V` per layer at the exact same 2 KB/token footprint.
 

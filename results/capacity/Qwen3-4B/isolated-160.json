@@ -1,0 +1,13 @@
+{
+ "model": "Qwen3-4B",
+ "S": 32000,
+ "pair": "sector1536_long",
+ "bf16": {},
+ "kvbits": {
+  "160": {
+   "mem_GB": 22.95,
+   "peak_allocated_GB": 23.246
+  }
+ },
+ "probe": true
+}

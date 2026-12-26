@@ -1,0 +1,83 @@
+{
+ "model": "Qwen3-4B",
+ "S": 32000,
+ "pair": "sector1536_long",
+ "bf16": {
+  "1": {
+   "ms": 53.27,
+   "tok_s": 18.8,
+   "mem_GB": 12.87
+  },
+  "2": {
+   "ms": 72.35,
+   "tok_s": 27.6,
+   "mem_GB": 17.59
+  },
+  "3": {
+   "ms": 90.25,
+   "tok_s": 33.2,
+   "mem_GB": 22.31
+  },
+  "4": {
+   "oom": "OOM"
+  }
+ },
+ "kvbits": {
+  "1": {
+   "graph_ms": 47.88,
+   "enc_amort_ms": 1.09,
+   "total_ms": 48.96,
+   "tok_s": 20.4,
+   "mem_GB": 8.7
+  },
+  "2": {
+   "graph_ms": 63.1,
+   "enc_amort_ms": 1.01,
+   "total_ms": 64.11,
+   "tok_s": 31.2,
+   "mem_GB": 8.79
+  },
+  "3": {
+   "graph_ms": 78.53,
+   "enc_amort_ms": 1.01,
+   "total_ms": 79.54,
+   "tok_s": 37.7,
+   "mem_GB": 8.87
+  },
+  "4": {
+   "graph_ms": 92.22,
+   "enc_amort_ms": 1.01,
+   "total_ms": 93.24,
+   "tok_s": 42.9,
+   "mem_GB": 8.96
+  },
+  "8": {
+   "graph_ms": 143.51,
+   "enc_amort_ms": 1.05,
+   "total_ms": 144.55,
+   "tok_s": 55.3,
+   "mem_GB": 9.32
+  },
+  "16": {
+   "graph_ms": 251.14,
+   "enc_amort_ms": 1.03,
+   "total_ms": 252.17,
+   "tok_s": 63.4,
+   "mem_GB": 10.04
+  },
+  "32": {
+   "graph_ms": 489.66,
+   "enc_amort_ms": 1.0,
+   "total_ms": 490.66,
+   "tok_s": 65.2,
+   "mem_GB": 11.47
+  },
+  "64": {
+   "graph_ms": 974.01,
+   "enc_amort_ms": 1.1,
+   "total_ms": 975.11,
+   "tok_s": 65.6,
+   "mem_GB": 14.34
+  }
+ }
+}

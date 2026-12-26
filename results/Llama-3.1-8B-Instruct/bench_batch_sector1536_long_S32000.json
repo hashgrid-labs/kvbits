@@ -4,7 +4,7 @@
  "pair": "sector1536_long",
  "bf16": {
   "1": {
-   "ms": 76.8,
+   "ms": 76.66,
    "tok_s": 13.0,
    "mem_GB": 20.36
   },
@@ -14,46 +14,72 @@
  },
  "kvbits": {
   "1": {
-   "graph_ms": 72.7,
-   "enc_amort_ms": 0.68,
-   "total_ms": 73.38,
-   "tok_s": 13.6,
+   "graph_ms": 72.07,
+   "enc_amort_ms": 0.77,
+   "total_ms": 72.84,
+   "tok_s": 13.7,
    "mem_GB": 16.66
   },
   "2": {
-   "graph_ms": 87.38,
-   "enc_amort_ms": 0.68,
-   "total_ms": 88.05,
-   "tok_s": 22.7,
-   "mem_GB": 16.84
+   "graph_ms": 86.84,
+   "enc_amort_ms": 0.75,
+   "total_ms": 87.59,
+   "tok_s": 22.8,
+   "mem_GB": 16.75
+  },
+  "3": {
+   "graph_ms": 99.86,
+   "enc_amort_ms": 0.75,
+   "total_ms": 100.61,
+   "tok_s": 29.8,
+   "mem_GB": 16.83
   },
   "4": {
-   "graph_ms": 112.19,
-   "enc_amort_ms": 0.67,
-   "total_ms": 112.85,
-   "tok_s": 35.4,
-   "mem_GB": 17.2
+   "graph_ms": 111.64,
+   "enc_amort_ms": 0.75,
+   "total_ms": 112.39,
+   "tok_s": 35.6,
+   "mem_GB": 16.92
   },
   "8": {
-   "graph_ms": 157.91,
-   "enc_amort_ms": 0.67,
-   "total_ms": 158.58,
-   "tok_s": 50.4,
-   "mem_GB": 17.72
+   "graph_ms": 157.27,
+   "enc_amort_ms": 0.75,
+   "total_ms": 158.03,
+   "tok_s": 50.6,
+   "mem_GB": 17.27
   },
   "16": {
-   "graph_ms": 257.44,
-   "enc_amort_ms": 0.66,
-   "total_ms": 258.1,
-   "tok_s": 62.0,
-   "mem_GB": 19.12
+   "graph_ms": 256.37,
+   "enc_amort_ms": 0.75,
+   "total_ms": 257.13,
+   "tok_s": 62.2,
+   "mem_GB": 17.97
   },
   "32": {
-   "graph_ms": 468.74,
-   "enc_amort_ms": 0.67,
-   "total_ms": 469.41,
+   "graph_ms": 478.3,
+   "enc_amort_ms": 0.77,
+   "total_ms": 479.08,
+   "tok_s": 66.8,
+   "mem_GB": 19.37
+  },
+  "64": {
+   "graph_ms": 937.91,
+   "enc_amort_ms": 0.98,
+   "total_ms": 938.89,
    "tok_s": 68.2,
-   "mem_GB": 21.92
+   "mem_GB": 22.17
+  },
+  "75": {
+   "graph_ms": 1093.93,
+   "enc_amort_ms": 0.88,
+   "total_ms": 1094.81,
+   "tok_s": 68.5,
+   "mem_GB": 23.13,
+   "peak_allocated_GB": 23.274
+  },
+  "76": {
+   "oom": "OOM",
+   "stage": "capture and decode"
   }
  }
 }

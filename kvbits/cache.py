@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import dataclasses
+import weakref
 from dataclasses import dataclass
 from typing import Any
 
@@ -263,7 +264,9 @@ class _KVBitsLayerProxy(CacheLayerMixin):
 
     def __init__(self, cache: "KVBitsCache", layer_idx: int) -> None:
         super().__init__()
-        self.cache = cache
+        # The cache owns its layers. A strong back-reference would keep GPU
+        # tensors alive between requests until Python runs cyclic GC.
+        self.cache = weakref.proxy(cache)
         self.layer_idx = layer_idx
         self.batch_size = cache._batch_size
         self.is_initialized = True

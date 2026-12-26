@@ -1,0 +1,13 @@
+{
+ "model": "Llama-3.1-8B-Instruct",
+ "S": 32000,
+ "pair": "sector1536_long",
+ "bf16": {},
+ "kvbits": {
+  "76": {
+   "oom": "OOM",
+   "stage": "capture and decode"
+  }
+ },
+ "probe": true
+}

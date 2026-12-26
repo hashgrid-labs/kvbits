@@ -4,6 +4,7 @@ folded encoder/decoder equivalence, band-sharded codecs, and Checkpoint save/loa
 from collections import Counter
 import os
 import tempfile
+import weakref
 
 import torch
 from transformers import Qwen3Config, Qwen3ForCausalLM
@@ -42,6 +43,16 @@ def _make_dummy_codec(cfg: Qwen3Config, r: int, r_layer: int, g: int,
         r=r, r_layer=r_layer, g=g, levels=16, theta=_rope_theta(cfg),
         H_kv=H_kv, H_q=H_q, d=d, sinks=sinks, window=window, block=block, slices=slices,
     )
+
+
+def test_cache_released_without_cyclic_gc() -> None:
+    cfg = Qwen3Config(num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2, head_dim=16)
+    codec = _make_dummy_codec(cfg, 256, 128, 64)
+    cache = kvb.KVBitsCache(codec, max_len=256)
+    refs = [weakref.ref(obj) for obj in (cache, cache.Zp, cache.kx, cache.vx)]
+    assert cache.layers[0].get_seq_length() == 0
+    del cache
+    assert all(ref() is None for ref in refs)
 
 
 def test_hf_generate_dense_and_band() -> None:
@@ -351,6 +362,7 @@ def test_from_pretrained_local_and_hub() -> None:
 
 
 if __name__ == "__main__":
+    test_cache_released_without_cyclic_gc()
     test_hf_generate_dense_and_band()
     test_folded_encoder_exactness()
     test_ring_eviction_and_short_prefill_regression()

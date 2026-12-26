@@ -1,0 +1,13 @@
+{
+ "model": "Qwen3-4B",
+ "S": 32000,
+ "pair": "sector1536_long",
+ "bf16": {},
+ "kvbits": {
+  "161": {
+   "oom": "OOM",
+   "stage": "capture and decode"
+  }
+ },
+ "probe": true
+}

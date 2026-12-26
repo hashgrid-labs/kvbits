@@ -4,18 +4,18 @@
  "pair": "sector1536_long",
  "bf16": {
   "1": {
-   "ms": 53.73,
-   "tok_s": 18.6,
+   "ms": 53.27,
+   "tok_s": 18.8,
    "mem_GB": 12.87
   },
   "2": {
-   "ms": 72.66,
-   "tok_s": 27.5,
+   "ms": 72.35,
+   "tok_s": 27.6,
    "mem_GB": 17.59
   },
   "3": {
-   "ms": 90.67,
-   "tok_s": 33.1,
+   "ms": 90.25,
+   "tok_s": 33.2,
    "mem_GB": 22.31
   },
   "4": {
@@ -24,60 +24,72 @@
  },
  "kvbits": {
   "1": {
-   "graph_ms": 48.58,
-   "enc_amort_ms": 0.91,
-   "total_ms": 49.49,
-   "tok_s": 20.2,
+   "graph_ms": 47.88,
+   "enc_amort_ms": 1.09,
+   "total_ms": 48.96,
+   "tok_s": 20.4,
    "mem_GB": 8.7
   },
   "2": {
-   "graph_ms": 63.75,
-   "enc_amort_ms": 0.9,
-   "total_ms": 64.66,
-   "tok_s": 30.9,
-   "mem_GB": 8.88
+   "graph_ms": 63.1,
+   "enc_amort_ms": 1.01,
+   "total_ms": 64.11,
+   "tok_s": 31.2,
+   "mem_GB": 8.79
   },
   "3": {
-   "graph_ms": 79.32,
-   "enc_amort_ms": 0.94,
-   "total_ms": 80.26,
-   "tok_s": 37.4,
-   "mem_GB": 9.16
+   "graph_ms": 78.53,
+   "enc_amort_ms": 1.01,
+   "total_ms": 79.54,
+   "tok_s": 37.7,
+   "mem_GB": 8.87
   },
   "4": {
-   "graph_ms": 93.35,
-   "enc_amort_ms": 0.93,
-   "total_ms": 94.28,
-   "tok_s": 42.4,
-   "mem_GB": 9.33
+   "graph_ms": 92.22,
+   "enc_amort_ms": 1.01,
+   "total_ms": 93.24,
+   "tok_s": 42.9,
+   "mem_GB": 8.96
   },
   "8": {
-   "graph_ms": 146.13,
-   "enc_amort_ms": 0.93,
-   "total_ms": 147.06,
-   "tok_s": 54.4,
-   "mem_GB": 10.06
+   "graph_ms": 143.51,
+   "enc_amort_ms": 1.05,
+   "total_ms": 144.55,
+   "tok_s": 55.3,
+   "mem_GB": 9.32
   },
   "16": {
-   "graph_ms": 261.09,
-   "enc_amort_ms": 0.94,
-   "total_ms": 262.04,
-   "tok_s": 61.1,
-   "mem_GB": 11.5
+   "graph_ms": 251.14,
+   "enc_amort_ms": 1.03,
+   "total_ms": 252.17,
+   "tok_s": 63.4,
+   "mem_GB": 10.04
   },
   "32": {
-   "graph_ms": 487.79,
-   "enc_amort_ms": 0.94,
-   "total_ms": 488.73,
-   "tok_s": 65.5,
-   "mem_GB": 13.28
+   "graph_ms": 489.66,
+   "enc_amort_ms": 1.0,
+   "total_ms": 490.66,
+   "tok_s": 65.2,
+   "mem_GB": 11.47
   },
   "64": {
-   "graph_ms": 960.05,
-   "enc_amort_ms": 1.01,
-   "total_ms": 961.07,
-   "tok_s": 66.6,
-   "mem_GB": 19.02
+   "graph_ms": 974.01,
+   "enc_amort_ms": 1.1,
+   "total_ms": 975.11,
+   "tok_s": 65.6,
+   "mem_GB": 14.34
+  },
+  "160": {
+   "graph_ms": 2572.5,
+   "enc_amort_ms": 2.46,
+   "total_ms": 2574.96,
+   "tok_s": 62.1,
+   "mem_GB": 22.95,
+   "peak_allocated_GB": 23.246
+  },
+  "161": {
+   "oom": "OOM",
+   "stage": "capture and decode"
   }
  }
 }
