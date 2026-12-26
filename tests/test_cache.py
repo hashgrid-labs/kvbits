@@ -302,8 +302,57 @@ def test_left_padded_batch_regression() -> None:
     print("ok left_padded_batch_regression (2D/4D mask invariance + B=1 parity)")
 
 
+def test_from_pretrained_local_and_hub() -> None:
+    """Verify Codec.from_pretrained and Codec.load with local file, local directory + config.json, and HF Hub repo ID."""
+    import json
+    from unittest.mock import patch
+    import huggingface_hub
+
+    cfg = Qwen3Config(
+        vocab_size=128, hidden_size=64, intermediate_size=128, num_hidden_layers=2,
+        num_attention_heads=4, num_key_value_heads=2, head_dim=16, max_position_embeddings=512,
+    )
+    codec = _make_dummy_codec(cfg, r=256, r_layer=128, g=64)
+    with tempfile.TemporaryDirectory() as td:
+        pt_name = "kvbits_dummy_folded.pt"
+        pt_path = os.path.join(td, pt_name)
+        cfg_path = os.path.join(td, "config.json")
+        codec.save(pt_path)
+        with open(cfg_path, "w") as f:
+            json.dump({"library_name": "kvbits", "codec_file": pt_name}, f)
+
+        # 1) Direct file path and local directory
+        c_file = kvb.Codec.from_pretrained(pt_path, device="cpu")
+        c_dir = kvb.Codec.from_pretrained(td, device="cpu")
+        assert torch.equal(c_file.E_f[0], codec.E_f[0]) and torch.equal(c_dir.E_f[0], codec.E_f[0])
+
+        # 2) Mocked HF Hub repo_id via both Codec.from_pretrained and Codec.load
+        calls: list[tuple[str, str]] = []
+
+        def _fake_download(repo_id: str, filename: str, **kwargs: object) -> str:
+            calls.append((repo_id, filename))
+            if filename == "config.json":
+                return cfg_path
+            if filename == pt_name:
+                return pt_path
+            raise FileNotFoundError(filename)
+
+        with patch.object(huggingface_hub, "hf_hub_download", side_effect=_fake_download):
+            c_hub1 = kvb.Codec.from_pretrained("lucianbicsi/kvbits-dummy", device="cpu")
+            c_hub2 = kvb.Codec.load("lucianbicsi/kvbits-dummy", device="cpu")
+        assert torch.equal(c_hub1.E_f[0], codec.E_f[0]) and torch.equal(c_hub2.E_f[0], codec.E_f[0])
+        assert calls == [
+            ("lucianbicsi/kvbits-dummy", "config.json"),
+            ("lucianbicsi/kvbits-dummy", pt_name),
+            ("lucianbicsi/kvbits-dummy", "config.json"),
+            ("lucianbicsi/kvbits-dummy", pt_name),
+        ]
+    print("ok from_pretrained_local_and_hub")
+
+
 if __name__ == "__main__":
     test_hf_generate_dense_and_band()
     test_folded_encoder_exactness()
     test_ring_eviction_and_short_prefill_regression()
     test_left_padded_batch_regression()
+    test_from_pretrained_local_and_hub()

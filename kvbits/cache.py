@@ -4,7 +4,7 @@ Usage:
     import kvbits
     from transformers import AutoModelForCausalLM
 
-    codec = kvbits.Codec.load("kvbits_qwen3-4b_sector1536_r4096_folded.pt", device="cuda")
+    codec = kvbits.Codec.from_pretrained("lucianbicsi/kvbits-qwen3-4b", device="cuda")
     kvbits.register_attention()
     model = AutoModelForCausalLM.from_pretrained(..., dtype=torch.bfloat16, attn_implementation="kvbits").cuda()
     cache = kvbits.KVBitsCache(codec, max_len=32768)
@@ -167,6 +167,10 @@ class Codec:
 
     @classmethod
     def load(cls, path: str, device: torch.device | str = "cuda") -> "Codec":
+        import os
+
+        if not os.path.exists(path) and "/" in path and not path.endswith(".pt"):
+            return cls.from_pretrained(path, device=device)
         dev = torch.device(device)
         d = torch.load(path, map_location="cpu", weights_only=False)
         lys = [Layer(**{k: (v.to(dev) if isinstance(v, torch.Tensor) else v) for k, v in row.items()}) for row in d["layers"]]
@@ -178,6 +182,55 @@ class Codec:
             block=d["block"], slices=d["slices"], inv_freq=None if inv is None else inv.to(dev),
             cyclic=bool(d.get("cyclic", False)),
         )
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        repo_id_or_path: str,
+        device: torch.device | str = "cuda",
+        *,
+        filename: str | None = None,
+        revision: str | None = None,
+        cache_dir: str | None = None,
+        token: str | bool | None = None,
+    ) -> "Codec":
+        """Load a folded Codec from a Hugging Face Hub repo ID, local directory, or local .pt file."""
+        import json
+        import os
+
+        if os.path.isfile(repo_id_or_path):
+            return cls.load(repo_id_or_path, device=device)
+        if os.path.isdir(repo_id_or_path):
+            if filename is None:
+                cfg_path = os.path.join(repo_id_or_path, "config.json")
+                if os.path.isfile(cfg_path):
+                    with open(cfg_path) as f:
+                        filename = json.load(f).get("codec_file")
+            if filename is None:
+                pts = sorted(fn for fn in os.listdir(repo_id_or_path) if fn.endswith(".pt"))
+                filename = "codec.pt" if "codec.pt" in pts else (pts[0] if pts else "codec.pt")
+            return cls.load(os.path.join(repo_id_or_path, filename), device=device)
+
+        from huggingface_hub import hf_hub_download
+        from huggingface_hub.utils import EntryNotFoundError
+
+        if filename is None:
+            try:
+                cfg_file = hf_hub_download(
+                    repo_id=repo_id_or_path, filename="config.json",
+                    revision=revision, cache_dir=cache_dir, token=token,
+                )
+                with open(cfg_file) as f:
+                    filename = json.load(f).get("codec_file")
+            except EntryNotFoundError:
+                filename = None
+        if filename is None:
+            filename = "codec.pt"
+        pt_path = hf_hub_download(
+            repo_id=repo_id_or_path, filename=filename,
+            revision=revision, cache_dir=cache_dir, token=token,
+        )
+        return cls.load(pt_path, device=device)
 
     def encode_layer_into(self, h: torch.Tensor, l: int, k: torch.Tensor, v: torch.Tensor, pos: torch.Tensor) -> None:
         """Accumulate layer l's folded encoder projection for [n, H_kv, d] k, v at positions pos into h [n, r]."""

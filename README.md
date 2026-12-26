@@ -11,8 +11,9 @@
 
 <p align="center">
   <a href="https://arxiv.org/abs/2612.40502"><img src="https://img.shields.io/badge/arXiv-2612.40502-ff2d55.svg" alt="arXiv:2612.40502" /></a>
+  <a href="https://huggingface.co/papers/2612.40502"><img src="https://img.shields.io/badge/HF%20Paper-2612.40502-ffd21e.svg" alt="HF Paper" /></a>
+  <a href="https://huggingface.co/models?other=kvbits"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Codecs-Hugging%20Face-0a84ff.svg" alt="Hugging Face Codecs" /></a>
   <a href="paper/main.pdf"><img src="https://img.shields.io/badge/Paper-PDF-111110.svg" alt="Paper PDF" /></a>
-  <a href="https://github.com/hashgrid-labs/kvbits/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/Codecs-v0.1.0-0a84ff.svg" alt="Pretrained Codecs" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-66655f.svg" alt="License: MITNC-1.0" /></a>
 </p>
 
@@ -63,18 +64,14 @@ Requires Python ≥ 3.10, PyTorch ≥ 2.5, Triton ≥ 3.0, and Transformers ≥ 
 
 ---
 
-## Pretrained Codecs ([Release v0.1.0](https://github.com/hashgrid-labs/kvbits/releases/tag/v0.1.0))
+## Pretrained Codecs ([Hugging Face](https://huggingface.co/models?other=kvbits) · [Release v0.1.0](https://github.com/hashgrid-labs/kvbits/releases/tag/v0.1.0))
 
 Self-contained folded runtime codecs (`r=4096`, `r_layer=1536`, `g=256`, cyclic sector, 3,600-step KL healing, frozen base model weights):
 
-| Base Model | Compression | Codec Size | LongBench (% `bf16`) | Download |
-| :--- | :---: | :---: | :---: | :--- |
-| `Qwen/Qwen3-4B` | 72× raw (2 KB/tok) | 453.8 MB | 56.92 (99.32%) | [`kvbits_qwen3-4b_sector1536_r4096_folded.pt`](https://github.com/hashgrid-labs/kvbits/releases/download/v0.1.0/kvbits_qwen3-4b_sector1536_r4096_folded.pt) |
-| `meta-llama/Llama-3.1-8B-Instruct` | 64× raw (2 KB/tok) | 403.4 MB | 58.39 (98.83%) | [`kvbits_llama-3.1-8b-instruct_sector1536_r4096_folded.pt`](https://github.com/hashgrid-labs/kvbits/releases/download/v0.1.0/kvbits_llama-3.1-8b-instruct_sector1536_r4096_folded.pt) |
-
-```bash
-curl -LO https://github.com/hashgrid-labs/kvbits/releases/download/v0.1.0/kvbits_qwen3-4b_sector1536_r4096_folded.pt
-```
+| Base Model | Compression | Codec Size | LongBench (% `bf16`) | Hugging Face Hub | GitHub Release |
+| :--- | :---: | :---: | :---: | :--- | :--- |
+| `Qwen/Qwen3-4B` | 72× raw (2 KB/tok) | 453.8 MB | 56.92 (99.32%) | [`lucianbicsi/kvbits-qwen3-4b`](https://huggingface.co/lucianbicsi/kvbits-qwen3-4b) | [`kvbits_qwen3-4b_sector1536_r4096_folded.pt`](https://github.com/hashgrid-labs/kvbits/releases/download/v0.1.0/kvbits_qwen3-4b_sector1536_r4096_folded.pt) |
+| `meta-llama/Llama-3.1-8B-Instruct` | 64× raw (2 KB/tok) | 403.4 MB | 58.39 (98.83%) | [`lucianbicsi/kvbits-llama-3.1-8b-instruct`](https://huggingface.co/lucianbicsi/kvbits-llama-3.1-8b-instruct) | [`kvbits_llama-3.1-8b-instruct_sector1536_r4096_folded.pt`](https://github.com/hashgrid-labs/kvbits/releases/download/v0.1.0/kvbits_llama-3.1-8b-instruct_sector1536_r4096_folded.pt) |
 
 ---
 
@@ -88,7 +85,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 import kvbits
 
 kvbits.register_attention()
-codec = kvbits.Codec.load("kvbits_qwen3-4b_sector1536_r4096_folded.pt", device="cuda")
+codec = kvbits.Codec.from_pretrained("lucianbicsi/kvbits-qwen3-4b", device="cuda")
 
 tok = AutoTokenizer.from_pretrained("Qwen/Qwen3-4B")
 model = AutoModelForCausalLM.from_pretrained(
@@ -120,8 +117,8 @@ KVBITS_MODEL=Qwen/Qwen3-4B kvbits train \
 # 2. Fold whitening matrices + scales into a single runtime codec file
 kvbits fold --model Qwen/Qwen3-4B --pair sector1536_long
 
-# 3. Generate from CLI
-kvbits generate --model Qwen/Qwen3-4B --codec kvbits_qwen3-4b_sector1536_r4096_folded.pt \
+# 3. Generate from CLI (accepts a Hugging Face repo ID or local .pt path)
+kvbits generate --model Qwen/Qwen3-4B --codec lucianbicsi/kvbits-qwen3-4b \
   --prompt "Summarize this document."
 
 # 4. Evaluate LongBench (exact bf16, KVBits, SnapKV, or composed KVBits+SnapKV)
