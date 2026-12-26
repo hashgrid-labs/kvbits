@@ -459,7 +459,7 @@ class _KVBitsSnapCache(Cache):
         if self._tail_zp is not None and tail_lo <= t < self._prefill_n:
             zp_one = self._tail_zp[t - tail_lo : t - tail_lo + 1]
         else:
-            slot = self.sinks + t % self.window
+            slot = self.sinks + (t - self.sinks) % self.window
             pos = torch.tensor([t], device=dev, dtype=torch.long)
             h = self.codec.e_bias.unsqueeze(0).clone()
             for l in range(self.codec.num_layers):
@@ -482,8 +482,8 @@ class _KVBitsSnapCache(Cache):
                 self.kx[layer_idx, :, :, : self.sinks] = key_states[:, :, : self.sinks]
                 self.vx[layer_idx, :, :, : self.sinks] = value_states[:, :, : self.sinks]
                 t = torch.arange(q_len - self.window, q_len, device=key_states.device)
-                self.kx[layer_idx, :, :, self.sinks + t % self.window] = key_states[:, :, q_len - self.window : q_len]
-                self.vx[layer_idx, :, :, self.sinks + t % self.window] = value_states[:, :, q_len - self.window : q_len]
+                self.kx[layer_idx, :, :, self.sinks + (t - self.sinks) % self.window] = key_states[:, :, q_len - self.window : q_len]
+                self.vx[layer_idx, :, :, self.sinks + (t - self.sinks) % self.window] = value_states[:, :, q_len - self.window : q_len]
             assert self._prefill_h is not None
             for i in range(0, q_len, 4096):
                 e = min(q_len, i + 4096)
@@ -505,7 +505,7 @@ class _KVBitsSnapCache(Cache):
             if layer_idx == self.codec.num_layers - 1:
                 self._seen = p + 1
             return self.kx[layer_idx, :, :, : p + 1], self.vx[layer_idx, :, :, : p + 1]
-        slot = self.sinks + p % self.window
+        slot = self.sinks + (p - self.sinks) % self.window
         self.kx[layer_idx, :, :, slot] = key_states[:, :, 0]
         self.vx[layer_idx, :, :, slot] = value_states[:, :, 0]
         if layer_idx == self.codec.num_layers - 1:

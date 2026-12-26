@@ -212,13 +212,22 @@ class _KVBitsLayerProxy(CacheLayerMixin):
         super().__init__()
         self.cache = cache
         self.layer_idx = layer_idx
+        self.batch_size = cache._batch_size
         self.is_initialized = True
 
     def lazy_initialization(self, key_states: torch.Tensor) -> None:
         pass
 
-    def update(self, key_states: torch.Tensor, value_states: torch.Tensor, cache_kwargs: dict[str, Any] | None = None):
-        return self.cache._update_layer(key_states, value_states, self.layer_idx, cache_kwargs)
+    def update(self, key_states: torch.Tensor, value_states: torch.Tensor,
+               cache_kwargs: dict[str, Any] | None = None, **kwargs: Any):
+        merged = cache_kwargs
+        if kwargs:
+            inner = kwargs.get("kwargs")
+            merged = dict(cache_kwargs or {})
+            if isinstance(inner, dict):
+                merged.update(inner)
+            merged.update({k: v for k, v in kwargs.items() if k != "kwargs"})
+        return self.cache._update_layer(key_states, value_states, self.layer_idx, merged)
 
     def get_seq_length(self, cache_position: torch.Tensor | None = None) -> int:
         return self.cache._seen
@@ -226,9 +235,12 @@ class _KVBitsLayerProxy(CacheLayerMixin):
     def get_max_cache_shape(self) -> int:
         return self.cache.max_len
 
-    def get_mask_sizes(self, cache_position: torch.Tensor) -> tuple[int, int]:
-        kv_length = self.cache._seen + cache_position.shape[0]
-        return kv_length, 0
+    def get_max_length(self) -> int:
+        return self.cache.max_len
+
+    def get_mask_sizes(self, cache_position: torch.Tensor | int) -> tuple[int, int]:
+        q_len = cache_position if isinstance(cache_position, int) else cache_position.shape[0]
+        return self.cache._seen + q_len, 0
 
 
 class KVBitsCache(Cache):
@@ -238,7 +250,7 @@ class KVBitsCache(Cache):
                  dtype: torch.dtype = torch.bfloat16, skip_eps: float = 0.0) -> None:
         self.codec = codec
         self.max_len = max_len
-        self.batch_size = batch_size
+        self._batch_size = batch_size
         self.dtype = dtype
         self.sinks = codec.sinks
         self.window = codec.window
@@ -253,35 +265,156 @@ class KVBitsCache(Cache):
         self._prefill_h: torch.Tensor | None = None
         self._prefill_n = 0
         self._cur_pos = 0
+        self._is_padded = False
+        self._valid_idx: list[torch.Tensor] | None = None
+        self._row_seen: list[int] = [0] * batch_size
+        self._cur_row_pos: list[int] = [0] * batch_size
+        self._rope_off: list[int] = [0] * batch_size
         super().__init__(layers=[_KVBitsLayerProxy(self, l) for l in range(L)])
+
+    @property
+    def batch_size(self) -> int:
+        return self._batch_size
 
     def get_seq_length(self, layer_idx: int = 0) -> int:
         return self._seen
 
+    def _slot(self, t: int) -> int:
+        return self.sinks + (t - self.sinks) % self.window
+
     def _flush_block(self, t: int) -> None:
-        a = self.sinks + t % self.window
-        B, blk = self.batch_size, self.block
-        pos = torch.arange(t, t + blk, device=self.Zp.device).repeat(B)
+        blk = min(self.block, self.window, self.max_len - t)
+        if blk <= 0:
+            return
+        a = self._slot(t)
+        B = self._batch_size
+        dev = self.Zp.device
+        pos = torch.arange(t, t + blk, device=dev).repeat(B)
         h = self.codec.e_bias.unsqueeze(0).expand(B * blk, -1).clone()
-        for l in range(self.codec.num_layers):
-            k_blk = self.kx[l, :, :, a : a + blk].transpose(1, 2).reshape(B * blk, self.codec.H_kv, self.codec.d)
-            v_blk = self.vx[l, :, :, a : a + blk].transpose(1, 2).reshape(B * blk, self.codec.H_kv, self.codec.d)
-            self.codec.encode_layer_into(h, l, k_blk, v_blk, pos)
+        if a + blk <= self.sinks + self.window:
+            for l in range(self.codec.num_layers):
+                k_blk = self.kx[l, :, :, a : a + blk].transpose(1, 2).reshape(B * blk, self.codec.H_kv, self.codec.d)
+                v_blk = self.vx[l, :, :, a : a + blk].transpose(1, 2).reshape(B * blk, self.codec.H_kv, self.codec.d)
+                self.codec.encode_layer_into(h, l, k_blk, v_blk, pos)
+        else:
+            slots = self.sinks + (torch.arange(t, t + blk, device=dev) - self.sinks) % self.window
+            for l in range(self.codec.num_layers):
+                k_blk = self.kx[l, :, :, slots].transpose(1, 2).reshape(B * blk, self.codec.H_kv, self.codec.d)
+                v_blk = self.vx[l, :, :, slots].transpose(1, 2).reshape(B * blk, self.codec.H_kv, self.codec.d)
+                self.codec.encode_layer_into(h, l, k_blk, v_blk, pos)
         self.Zp[:, t : t + blk] = self.codec.quantize_pack(h).view(B, blk, -1)
+
+    def _flush_row_block(self, bi: int, t: int) -> None:
+        off = self._rope_off[bi]
+        blk = min(self.block, self.window, self.max_len - (off + t))
+        if blk <= 0:
+            return
+        a = self._slot(t)
+        dev = self.Zp.device
+        pos = torch.arange(off + t, off + t + blk, device=dev)
+        h = self.codec.e_bias.unsqueeze(0).expand(blk, -1).clone()
+        if a + blk <= self.sinks + self.window:
+            for l in range(self.codec.num_layers):
+                k_blk = self.kx[l, bi, :, a : a + blk].transpose(0, 1).contiguous()
+                v_blk = self.vx[l, bi, :, a : a + blk].transpose(0, 1).contiguous()
+                self.codec.encode_layer_into(h, l, k_blk, v_blk, pos)
+        else:
+            slots = self.sinks + (torch.arange(t, t + blk, device=dev) - self.sinks) % self.window
+            for l in range(self.codec.num_layers):
+                k_blk = self.kx[l, bi, :, slots].transpose(0, 1).contiguous()
+                v_blk = self.vx[l, bi, :, slots].transpose(0, 1).contiguous()
+                self.codec.encode_layer_into(h, l, k_blk, v_blk, pos)
+        self.Zp[bi, off + t : off + t + blk] = self.codec.quantize_pack(h)
+
+    def _write_prefill_row(self, layer_idx: int, bi: int, k_b: torch.Tensor, v_b: torch.Tensor, off: int) -> None:
+        v_len = k_b.shape[1]
+        if v_len <= self.sinks + self.window:
+            self.kx[layer_idx, bi, :, :v_len] = k_b
+            self.vx[layer_idx, bi, :, :v_len] = v_b
+        else:
+            self.kx[layer_idx, bi, :, : self.sinks] = k_b[:, : self.sinks]
+            self.vx[layer_idx, bi, :, : self.sinks] = v_b[:, : self.sinks]
+            t = torch.arange(v_len - self.window, v_len, device=k_b.device)
+            slots = self.sinks + (t - self.sinks) % self.window
+            self.kx[layer_idx, bi, :, slots] = k_b[:, v_len - self.window : v_len]
+            self.vx[layer_idx, bi, :, slots] = v_b[:, v_len - self.window : v_len]
+        assert self._prefill_h is not None
+        for i in range(0, v_len, 4096):
+            e = min(v_len, i + 4096)
+            pos = torch.arange(off + i, off + e, device=k_b.device)
+            self.codec.encode_layer_into(
+                self._prefill_h[bi, i:e], layer_idx,
+                k_b[:, i:e].transpose(0, 1), v_b[:, i:e].transpose(0, 1), pos,
+            )
+
+    def _pack_padded_prefill(self) -> None:
+        assert self._prefill_h is not None
+        for bi in range(self._batch_size):
+            v_len = self._row_seen[bi]
+            off = self._rope_off[bi]
+            for i in range(0, v_len, 4096):
+                e = min(v_len, i + 4096)
+                self.Zp[bi, off + i : off + e] = self.codec.quantize_pack(self._prefill_h[bi, i:e])
+        self._prefill_h = None
+        self._valid_idx = None
+
+    def _maybe_init_prefill_padding(self, attention_mask: torch.Tensor, key_states: torch.Tensor,
+                                    value_states: torch.Tensor, position_ids: torch.Tensor | None) -> None:
+        b, _, q_len, _ = key_states.shape
+        if attention_mask.ndim == 4:
+            row = attention_mask[:, 0, -1, :q_len]
+            valid_kv = row if row.dtype == torch.bool else (row > -1e4)
+        elif attention_mask.ndim == 2:
+            valid_kv = attention_mask[:, :q_len].bool()
+        else:
+            return
+        if bool(valid_kv.all()):
+            return
+        self._is_padded = True
+        self._valid_idx = [torch.where(valid_kv[bi])[0] for bi in range(b)]
+        self._row_seen = [int(ix.numel()) for ix in self._valid_idx]
+        assert min(self._row_seen) > 0, "Each batch row must contain at least one unmasked token"
+        if position_ids is not None:
+            self._rope_off = [
+                int(position_ids[bi if position_ids.shape[0] > 1 else 0, int(self._valid_idx[bi][0])].item())
+                for bi in range(b)
+            ]
+        else:
+            self._rope_off = [0] * b
+        self.kx[0].zero_()
+        self.vx[0].zero_()
+        self._prefill_h = self.codec.e_bias.view(1, 1, -1).expand(b, q_len, -1).clone()
+        for bi in range(b):
+            ix = self._valid_idx[bi]
+            self._write_prefill_row(0, bi, key_states[bi, :, ix], value_states[bi, :, ix], self._rope_off[bi])
+        if self.codec.num_layers == 1:
+            self.Zp.zero_()
+            self._pack_padded_prefill()
 
     def _update_layer(self, key_states: torch.Tensor, value_states: torch.Tensor, layer_idx: int,
                       cache_kwargs: dict[str, Any] | None = None) -> tuple[Any, Any]:
         # Expects [B, H_kv, q_len, d]
         b, _, q_len, _ = key_states.shape
-        assert b == self.batch_size, f"Expected batch_size={self.batch_size}, got {b}"
+        assert b == self._batch_size, f"Expected batch_size={self._batch_size}, got {b}"
         p0 = self._seen
         if q_len > 1:
             assert p0 == 0, "Chunked/multi-turn prefill after decode is not yet enabled; pass q_len=1 after initial prefill"
             assert q_len <= self.max_len, f"Prompt length {q_len} exceeds max_len={self.max_len}"
             if layer_idx == 0:
+                self._is_padded = False
                 self._prefill_n = q_len
                 self._prefill_h = self.codec.e_bias.view(1, 1, -1).expand(b, q_len, -1).clone()
-            # Fill exact sinks and recent window
+                key_states._kvbits_cache = self  # type: ignore[attr-defined]
+            if self._is_padded:
+                assert self._valid_idx is not None
+                for bi in range(b):
+                    ix = self._valid_idx[bi]
+                    self._write_prefill_row(layer_idx, bi, key_states[bi, :, ix], value_states[bi, :, ix], self._rope_off[bi])
+                if layer_idx == self.codec.num_layers - 1:
+                    self._pack_padded_prefill()
+                    self._seen = q_len
+                return key_states, value_states
+            # Unpadded fast path: fill exact sinks and recent window
             if q_len <= self.sinks + self.window:
                 self.kx[layer_idx, :, :, :q_len] = key_states
                 self.vx[layer_idx, :, :, :q_len] = value_states
@@ -289,8 +422,9 @@ class KVBitsCache(Cache):
                 self.kx[layer_idx, :, :, : self.sinks] = key_states[:, :, : self.sinks]
                 self.vx[layer_idx, :, :, : self.sinks] = value_states[:, :, : self.sinks]
                 t = torch.arange(q_len - self.window, q_len, device=key_states.device)
-                self.kx[layer_idx, :, :, self.sinks + t % self.window] = key_states[:, :, q_len - self.window : q_len]
-                self.vx[layer_idx, :, :, self.sinks + t % self.window] = value_states[:, :, q_len - self.window : q_len]
+                slots = self.sinks + (t - self.sinks) % self.window
+                self.kx[layer_idx, :, :, slots] = key_states[:, :, q_len - self.window : q_len]
+                self.vx[layer_idx, :, :, slots] = value_states[:, :, q_len - self.window : q_len]
             assert self._prefill_h is not None
             for bi in range(b):
                 for i in range(0, q_len, 4096):
@@ -307,33 +441,78 @@ class KVBitsCache(Cache):
                         self.Zp[bi, i:e] = self.codec.quantize_pack(self._prefill_h[bi, i:e])
                 self._prefill_h = None
                 self._seen = q_len
+                self._row_seen = [q_len] * b
             return key_states, value_states
 
-        # Decode step (q_len == 1) at position p = p0
+        # Decode step (q_len == 1)
+        if self._is_padded:
+            if layer_idx == 0:
+                self._cur_pos = p0
+                self._cur_row_pos = list(self._row_seen)
+                for bi in range(b):
+                    v = self._cur_row_pos[bi]
+                    if v >= self.sinks + self.window and (v - self.sinks - self.window) % self.block == 0:
+                        self._flush_row_block(bi, v - self.window)
+            for bi in range(b):
+                v = self._cur_row_pos[bi]
+                slot = v if v < self.sinks + self.window else self._slot(v)
+                self.kx[layer_idx, bi, :, slot] = key_states[bi, :, 0]
+                self.vx[layer_idx, bi, :, slot] = value_states[bi, :, 0]
+            if layer_idx == self.codec.num_layers - 1:
+                self._seen = p0 + 1
+                self._row_seen = [v + 1 for v in self._cur_row_pos]
+            return _Sentinel(self, layer_idx), None
+
         p = p0
         if layer_idx == 0:
             self._cur_pos = p
-            if p >= self.sinks + self.window and p % self.block == 0:
+            if p >= self.sinks + self.window and (p - self.sinks - self.window) % self.block == 0:
                 self._flush_block(p - self.window)
         if p < self.sinks + self.window:
             self.kx[layer_idx, :, :, p] = key_states[:, :, 0]
             self.vx[layer_idx, :, :, p] = value_states[:, :, 0]
             if layer_idx == self.codec.num_layers - 1:
                 self._seen = p + 1
+                self._row_seen = [p + 1] * b
             return self.kx[layer_idx, :, :, : p + 1], self.vx[layer_idx, :, :, : p + 1]
-        slot = self.sinks + p % self.window
+        slot = self._slot(p)
         self.kx[layer_idx, :, :, slot] = key_states[:, :, 0]
         self.vx[layer_idx, :, :, slot] = value_states[:, :, 0]
         if layer_idx == self.codec.num_layers - 1:
             self._seen = p + 1
+            self._row_seen = [p + 1] * b
         return _Sentinel(self, layer_idx), None
+
+    def _attend_exact_only(self, layer_idx: int, bi: int, q: torch.Tensor, n_exact: int) -> torch.Tensor:
+        c = self.codec
+        g = c.H_q // c.H_kv
+        scale = 1.4426950408889634 / c.d ** 0.5
+        qs = (q.float() * scale).view(c.H_kv, g, c.d)
+        s_ex = torch.bmm(qs, self.kx[layer_idx, bi, :, :n_exact].float().transpose(1, 2)).view(c.H_q, -1)
+        p_e = torch.exp2(s_ex - s_ex.max(1, keepdim=True).values)
+        p_e = p_e / p_e.sum(1, keepdim=True)
+        return torch.bmm(p_e.view(c.H_kv, g, -1), self.vx[layer_idx, bi, :, :n_exact].float()).view(c.H_q, c.d)
 
     def attend(self, layer_idx: int, q: torch.Tensor) -> torch.Tensor:
         """Zero-materialization decode attention for q [B, H_q, 1, d] -> [B, 1, H_q, d]."""
-        p = self._cur_pos
-        t_hi = p - self.window + 1
         ly = self.codec.layers[layer_idx]
         B = q.shape[0]
+        if self._is_padded:
+            outs = []
+            for bi in range(B):
+                v_cur = self._cur_row_pos[bi]
+                off = self._rope_off[bi]
+                t_lo = off + self.sinks
+                t_hi = off + v_cur - self.window + 1
+                if t_hi <= t_lo:
+                    outs.append(self._attend_exact_only(layer_idx, bi, q[bi, :, 0], v_cur + 1))
+                elif self.dec is not None:
+                    outs.append(self.dec(q[bi, :, 0], ly, self.Zp[bi], t_lo, t_hi, self.kx[layer_idx, bi], self.vx[layer_idx, bi]))
+                else:
+                    outs.append(self._attend_cpu(layer_idx, bi, q[bi, :, 0], t_hi, t_lo=t_lo))
+            return torch.stack(outs, 0).to(q.dtype).view(B, 1, self.codec.H_q, self.codec.d)
+        p = self._cur_pos
+        t_hi = p - self.window + 1
         if self.dec is not None:
             if B == 1:
                 o = self.dec(q[0, :, 0], ly, self.Zp[0], self.sinks, t_hi, self.kx[layer_idx, 0], self.vx[layer_idx, 0])
@@ -344,17 +523,18 @@ class KVBitsCache(Cache):
         outs = [self._attend_cpu(layer_idx, bi, q[bi, :, 0], t_hi) for bi in range(B)]
         return torch.stack(outs, 0).to(q.dtype).view(B, 1, self.codec.H_q, self.codec.d)
 
-    def _attend_cpu(self, layer_idx: int, bi: int, q: torch.Tensor, t_hi: int) -> torch.Tensor:
+    def _attend_cpu(self, layer_idx: int, bi: int, q: torch.Tensor, t_hi: int, t_lo: int | None = None) -> torch.Tensor:
         c = self.codec
         ly = c.layers[layer_idx]
+        lo = self.sinks if t_lo is None else t_lo
         g = c.H_q // c.H_kv
         qf = q.float()
         q_hkv = qf.view(c.H_kv, g, c.d)
         qh = torch.bmm(q_hkv * ly.sK[:, None, None], ly.WK.float()).view(c.H_q, c.r_layer)
-        # Unpack layer's slice of Zp[bi, sinks:t_hi] in [even | odd] order
+        # Unpack layer's slice of Zp[bi, lo:t_hi] in [even | odd] order
         g2 = c.r_layer // 2 if ly.g2 < 0 else ly.g2
         b2 = c.r_layer // 2 - g2
-        zp_all = self.Zp[bi, self.sinks : t_hi]
+        zp_all = self.Zp[bi, lo:t_hi]
         parts = []
         if g2:
             parts.append(zp_all[:, :g2])
@@ -368,7 +548,7 @@ class KVBitsCache(Cache):
                 parts.append(zp_all[:, ly.s2 : ly.s2 + b2])
         zp = torch.cat(parts, 1)
         z_ord = torch.cat([(zp & 15).float() * 2 - 15, (zp >> 4).float() * 2 - 15], 1)  # [n, r_layer]
-        pos = torch.arange(self.sinks, t_hi, device=q.device)
+        pos = torch.arange(lo, t_hi, device=q.device)
         rope_m = cd.rope_offset(ly.mu, pos, c.theta, c.d, inv_freq=c.inv_freq).transpose(0, 1)  # [n, H_kv, d]
         kvh = torch.arange(c.H_q, device=q.device) // g
         scale = 1.4426950408889634 / c.d ** 0.5
@@ -378,7 +558,7 @@ class KVBitsCache(Cache):
         s_all = torch.cat([s_code, s_ex], 1)
         p_all = torch.exp2(s_all - s_all.max(1, keepdim=True).values)
         p_all = p_all / p_all.sum(1, keepdim=True)
-        n = t_hi - self.sinks
+        n = t_hi - lo
         p_c, p_e = p_all[:, :n], p_all[:, n:]
         u_norm = p_c @ z_ord
         oc = (torch.bmm(u_norm.view(c.H_kv, g, c.r_layer), ly.WV.float()) * ly.sV[:, None, None]).view(c.H_q, c.d)
@@ -399,6 +579,11 @@ def kvbits_attention_forward(
 ) -> tuple[torch.Tensor, None]:
     if isinstance(key, _Sentinel):
         return key.cache.attend(key.layer_idx, query), None
+    cache = getattr(key, "_kvbits_cache", None)
+    if cache is not None:
+        delattr(key, "_kvbits_cache")
+        if attention_mask is not None and query.shape[2] > 1:
+            cache._maybe_init_prefill_padding(attention_mask, key, value, kwargs.get("position_ids"))
     is_causal = query.shape[2] > 1 and attention_mask is None
     o = F.scaled_dot_product_attention(
         query, key, value, attn_mask=attention_mask, dropout_p=dropout,
@@ -408,4 +593,15 @@ def kvbits_attention_forward(
 
 
 def register_attention(name: str = "kvbits") -> None:
+    if hasattr(ALL_ATTENTION_FUNCTIONS, "register"):
+        ALL_ATTENTION_FUNCTIONS.register(name, kvbits_attention_forward)
     ALL_ATTENTION_FUNCTIONS[name] = kvbits_attention_forward
+    try:
+        from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS
+
+        sdpa_mask = ALL_MASK_ATTENTION_FUNCTIONS["sdpa"]
+        if hasattr(ALL_MASK_ATTENTION_FUNCTIONS, "register"):
+            ALL_MASK_ATTENTION_FUNCTIONS.register(name, sdpa_mask)
+        ALL_MASK_ATTENTION_FUNCTIONS[name] = sdpa_mask
+    except (ImportError, KeyError):
+        pass

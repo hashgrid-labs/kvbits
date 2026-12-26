@@ -8,8 +8,22 @@ sinks tokens and the recent window stay exact bf16 and join by log-sum-exp. Code
 from dataclasses import dataclass
 
 import torch
-import triton
-import triton.language as tl
+try:
+    import triton
+    import triton.language as tl
+except ImportError:  # CPU-only environments (e.g. macOS) without Triton installed
+    class _TritonStub:
+        constexpr = int
+
+        @staticmethod
+        def jit(fn):  # type: ignore[no-untyped-def]
+            return fn
+
+        @staticmethod
+        def cdiv(a: int, b: int) -> int:
+            return (a + b - 1) // b
+
+    triton = tl = _TritonStub()  # type: ignore[assignment]
 
 LOG2E = 1.4426950408889634
 SUB = 32  # sub-block size (tokens) for Pass-2 block selection and exact reductions
