@@ -1,35 +1,350 @@
 {
-  "initial": [
+  "device": "NVIDIA L4",
+  "torch": "2.15.0+cu132",
+  "cuda": "13.2",
+  "model": "Qwen3-4B",
+  "codec": "sector1536_long_folded",
+  "seq_len": 32000,
+  "microbench": [
     {
       "batch": 1,
-      "width": 0,
-      "pre": 8752416768,
+      "arm": "stock",
+      "n_tok": 31869,
+      "splits": 32,
+      "ms": 0.4505600035190582,
+      "decoder_bytes": 10690220,
+      "partial_bytes": 6291456,
+      "scores_bytes": 4104192,
+      "rel_l2_vs_stock": 0.0,
+      "max_abs_vs_stock": 0.0,
+      "rel_l2_vs_fp32": 5.570103894569911e-05
+    },
+    {
+      "batch": 1,
+      "arm": "prior_triton",
+      "n_tok": 31869,
+      "splits": 32,
+      "ms": 0.8888319730758667,
+      "decoder_bytes": 6333704,
+      "partial_bytes": 6291456,
+      "scores_bytes": 0,
+      "rel_l2_vs_stock": 5.2971641707699746e-05,
+      "max_abs_vs_stock": 0.0004210472106933594,
+      "rel_l2_vs_fp32": 4.70474042231217e-05
+    },
+    {
+      "batch": 1,
+      "arm": "carbon_cuda",
+      "n_tok": 31869,
+      "splits": 29,
+      "ms": 0.3338240087032318,
+      "decoder_bytes": 6260872,
+      "partial_bytes": 5701632,
+      "scores_bytes": 0,
+      "rel_l2_vs_stock": 0.00012266151315998286,
+      "max_abs_vs_stock": 0.0010519027709960938,
+      "rel_l2_vs_fp32": 0.00011787208495661616
+    },
+    {
+      "batch": 2,
+      "arm": "stock",
+      "n_tok": 31869,
+      "splits": 16,
+      "ms": 0.886784017086029,
+      "decoder_bytes": 15055704,
+      "partial_bytes": 6291456,
+      "scores_bytes": 8208384,
+      "rel_l2_vs_stock": 0.0,
+      "max_abs_vs_stock": 0.0,
+      "rel_l2_vs_fp32": 5.9744546888396144e-05
+    },
+    {
+      "batch": 2,
+      "arm": "prior_triton",
+      "n_tok": 31869,
+      "splits": 16,
+      "ms": 1.6097279787063599,
+      "decoder_bytes": 6334480,
+      "partial_bytes": 6291456,
+      "scores_bytes": 0,
+      "rel_l2_vs_stock": 5.7429802836850286e-05,
+      "max_abs_vs_stock": 0.0005952119827270508,
+      "rel_l2_vs_fp32": 4.790399907506071e-05,
+      "triton_meta": [
+        {
+          "regs": 255,
+          "spills": 168,
+          "shared": 57344
+        },
+        {
+          "regs": 255,
+          "spills": 168,
+          "shared": 57344
+        }
+      ]
+    },
+    {
+      "batch": 2,
+      "arm": "carbon_cuda",
+      "n_tok": 31869,
+      "splits": 14,
+      "ms": 0.5396479964256287,
+      "decoder_bytes": 6064656,
+      "partial_bytes": 5505024,
+      "scores_bytes": 0,
+      "rel_l2_vs_stock": 0.0001315585250267759,
+      "max_abs_vs_stock": 0.0014033317565917969,
+      "rel_l2_vs_fp32": 0.00012388874893076718,
+      "ptxas": "ptxas info    : 0 bytes gmem\nptxas info    : Compiling entry function '_Z19fused_online_kernelILi1024ELi16EEvPKhPK6__halfPKfS6_S6_S6_S6_S6_S6_S6_PfS7_S7_S7_iiiliiiii' for 'sm_89'\nptxas info    : Function properties for _Z19fused_online_kernelILi1024ELi16EEvPKhPK6__halfPKfS6_S6_S6_S6_S6_S6_S6_PfS7_S7_S7_iiiliiiii\n    8 bytes stack frame, 8 bytes spill stores, 8 bytes spill loads\nptxas info    : Used 128 registers, used 1 barriers, 8 bytes cumulative stack size, 508 bytes cmem[0], 8 bytes cmem[2]\nptxas info    : Compile time = 120.288 ms\nptxas info    : Compiling entry function '_Z19fused_online_kernelILi768ELi12EEvPKhPK6__halfPKfS6_S6_S6_S6_S6_S6_S6_PfS7_S7_S7_iiiliiiii' for 'sm_89'\nptxas info    : Function properties for _Z19fused_online_kernelILi768ELi12EEvPKhPK6__halfPKfS6_S6_S6_S6_S6_S6_S6_PfS7_S7_S7_iiiliiiii\n    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads\nptxas info    : Used 159 registers, used 1 barriers, 508 bytes cmem[0], 8 bytes cmem[2]\nptxas info    : Compile time = 115.086 ms\nptxas info    : Compiling entry function '_Z19fused_online_kernelILi512ELi8EEvPKhPK6__halfPKfS6_S6_S6_S6_S6_S6_S6_PfS7_S7_S7_iiiliiiii' for 'sm_89'\nptxas info    : Function properties for _Z19fused_online_kernelILi512ELi8EEvPKhPK6__halfPKfS6_S6_S6_S6_S6_S6_S6_PfS7_S7_S7_iiiliiiii\n    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads\nptxas info    : Used 162 registers, used 1 barriers, 508 bytes cmem[0], 8 bytes cmem[2]\nptxas info    : Compile time = 113.844 ms\nptxas info    : Compiling entry function '_Z17finalize_u_kernelPKfS0_S0_S0_S0_P6__halfiiiiii' for 'sm_89'\nptxas info    : Function properties for _Z17finalize_u_kernelPKfS0_S0_S0_S0_P6__halfiiiiii\n    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads\nptxas info    : Used 40 registers, used 0 barriers, 424 bytes cmem[0]\nptxas info    : Compile time = 9.847 ms"
+    },
+    {
+      "batch": 64,
+      "arm": "stock",
+      "n_tok": 31869,
+      "splits": 1,
+      "ms": 23.811071395874023,
+      "decoder_bytes": 292007168,
+      "partial_bytes": 12582912,
+      "scores_bytes": 262668288,
+      "rel_l2_vs_stock": 0.0,
+      "max_abs_vs_stock": 0.0,
+      "rel_l2_vs_fp32": null
+    },
+    {
+      "batch": 64,
+      "arm": "prior_triton",
+      "n_tok": 31869,
+      "splits": 1,
+      "ms": 62.725120544433594,
+      "decoder_bytes": 12682240,
+      "partial_bytes": 12582912,
+      "scores_bytes": 0,
+      "rel_l2_vs_stock": 4.713691305369139e-05,
+      "max_abs_vs_stock": 0.000674813985824585,
+      "rel_l2_vs_fp32": null
+    },
+    {
+      "batch": 64,
+      "arm": "carbon_cuda",
+      "n_tok": 31869,
+      "splits": 4,
+      "ms": 17.069055557250977,
+      "decoder_bytes": 51026944,
+      "partial_bytes": 50331648,
+      "scores_bytes": 0,
+      "rel_l2_vs_stock": 0.00013843955821357667,
+      "max_abs_vs_stock": 0.0057909563183784485,
+      "rel_l2_vs_fp32": null
+    },
+    {
+      "batch": 150,
+      "arm": "stock",
+      "n_tok": 31869,
+      "splits": 1,
+      "ms": 57.633792877197266,
+      "decoder_bytes": 684347080,
+      "partial_bytes": 29491200,
+      "scores_bytes": 615628800,
+      "rel_l2_vs_stock": 0.0,
+      "max_abs_vs_stock": 0.0,
+      "rel_l2_vs_fp32": null
+    },
+    {
+      "batch": 150,
+      "arm": "prior_triton",
+      "n_tok": 31869,
+      "splits": 1,
+      "ms": 135.2489013671875,
+      "decoder_bytes": 29679280,
+      "partial_bytes": 29491200,
+      "scores_bytes": 0,
+      "rel_l2_vs_stock": 4.7259127313736826e-05,
+      "max_abs_vs_stock": 0.0010259151458740234,
+      "rel_l2_vs_fp32": null
+    },
+    {
+      "batch": 150,
+      "arm": "carbon_cuda",
+      "n_tok": 31869,
+      "splits": 1,
+      "ms": 42.089473724365234,
+      "decoder_bytes": 30212528,
+      "partial_bytes": 29491200,
+      "scores_bytes": 0,
+      "rel_l2_vs_stock": 0.00013484865485224873,
+      "max_abs_vs_stock": 0.007411956787109375,
+      "rel_l2_vs_fp32": null
+    }
+  ],
+  "real_history_audit": {
+    "trajectory_partial_and_flush": {
+      "prior_triton": [
+        {
+          "pos": 31997,
+          "n_coded": 31866,
+          "rel_l2": 0.010223518125712872,
+          "max_abs": 0.15625,
+          "top1_match": 1.0
+        },
+        {
+          "pos": 32000,
+          "n_coded": 31869,
+          "rel_l2": 0.007315767463296652,
+          "max_abs": 0.15625,
+          "top1_match": 1.0
+        },
+        {
+          "pos": 32004,
+          "n_coded": 31873,
+          "rel_l2": 0.01042118575423956,
+          "max_abs": 0.25,
+          "top1_match": 1.0
+        },
+        {
+          "pos": 32005,
+          "n_coded": 31874,
+          "rel_l2": 0.01748037338256836,
+          "max_abs": 0.234375,
+          "top1_match": 1.0
+        },
+        {
+          "pos": 32016,
+          "n_coded": 31885,
+          "rel_l2": 0.007668142206966877,
+          "max_abs": 0.15625,
+          "top1_match": 1.0
+        }
+      ],
+      "carbon_cuda": [
+        {
+          "pos": 31997,
+          "n_coded": 31866,
+          "rel_l2": 0.007687689270824194,
+          "max_abs": 0.125,
+          "top1_match": 1.0
+        },
+        {
+          "pos": 32000,
+          "n_coded": 31869,
+          "rel_l2": 0.009949340485036373,
+          "max_abs": 0.1875,
+          "top1_match": 1.0
+        },
+        {
+          "pos": 32004,
+          "n_coded": 31873,
+          "rel_l2": 0.013012455776333809,
+          "max_abs": 0.28125,
+          "top1_match": 1.0
+        },
+        {
+          "pos": 32005,
+          "n_coded": 31874,
+          "rel_l2": 0.018496284261345863,
+          "max_abs": 0.3125,
+          "top1_match": 1.0
+        },
+        {
+          "pos": 32016,
+          "n_coded": 31885,
+          "rel_l2": 0.009649579413235188,
+          "max_abs": 0.1875,
+          "top1_match": 1.0
+        }
+      ]
+    },
+    "b1_32k_layer_and_fp32_audit": {
+      "stock": {
+        "layer_vs_stock_median": 0.0,
+        "layer_vs_stock_max": 0.0,
+        "layer_vs_fp32_median": 0.00041388350655324757,
+        "layer_vs_fp32_max": 0.0006469127256423235,
+        "logits_vs_fp32_rel_l2": 0.009027188643813133,
+        "logits_vs_fp32_max_abs": 0.1875,
+        "logits_vs_fp32_top1": 1.0,
+        "logits_vs_stock_rel_l2": 0.0,
+        "logits_vs_stock_max_abs": 0.0,
+        "logits_vs_stock_top1": 1.0
+      },
+      "prior_triton": {
+        "layer_vs_stock_median": 0.0004089263820787892,
+        "layer_vs_stock_max": 0.0006759017123840749,
+        "layer_vs_fp32_median": 0.000317931393510662,
+        "layer_vs_fp32_max": 0.0006412272341549397,
+        "logits_vs_fp32_rel_l2": 0.0075017292983829975,
+        "logits_vs_fp32_max_abs": 0.1875,
+        "logits_vs_fp32_top1": 1.0,
+        "logits_vs_stock_rel_l2": 0.006764291785657406,
+        "logits_vs_stock_max_abs": 0.125,
+        "logits_vs_stock_top1": 1.0
+      },
+      "carbon_cuda": {
+        "layer_vs_stock_median": 0.0005776465986855328,
+        "layer_vs_stock_max": 0.001220298232510686,
+        "layer_vs_fp32_median": 0.0006201377545949072,
+        "layer_vs_fp32_max": 0.0012342949630692601,
+        "logits_vs_fp32_rel_l2": 0.009314698167145252,
+        "logits_vs_fp32_max_abs": 0.1875,
+        "logits_vs_fp32_top1": 1.0,
+        "logits_vs_stock_rel_l2": 0.006768608931452036,
+        "logits_vs_stock_max_abs": 0.15625,
+        "logits_vs_stock_top1": 1.0
+      }
+    },
+    "b64_real_32k_64queries_vs_stock": {
+      "prior_triton": {
+        "batch": 64,
+        "rel_l2": 0.014729674905538559,
+        "per_query_rel_l2_median": 0.013262233231216669,
+        "per_query_rel_l2_max": 0.02520137093961239,
+        "max_abs": 0.25,
+        "top1_agreement": 0.9375
+      },
+      "carbon_cuda": {
+        "batch": 64,
+        "rel_l2": 0.014486802741885185,
+        "per_query_rel_l2_median": 0.01343012135475874,
+        "per_query_rel_l2_max": 0.025109967216849327,
+        "max_abs": 0.25,
+        "top1_agreement": 0.96875
+      }
+    }
+  },
+  "full_decode": [
+    {
+      "batch": 1,
+      "arm": "stock",
+      "online_mode": "none",
+      "pre": 8695662592,
       "splits": 32,
       "decoder": 10690220,
       "partial": 6291456,
       "scores": 4104192,
       "ms": [
-        48.21913528442383,
-        48.87142562866211
+        48.154624938964844,
+        48.5140495300293
       ],
-      "tok_s": 20.59932480759248,
+      "mean_ms": 48.33433723449707,
+      "tok_s": 20.68922544956885,
       "errors": [],
-      "peak": 8761988608,
-      "reserved": 8841592832
+      "peak": 8705234432,
+      "reserved": 10565451776
     },
     {
       "batch": 1,
-      "width": 256,
-      "pre": 8748060160,
+      "arm": "prior_triton",
+      "online_mode": "triton_stripe",
+      "pre": 8691305984,
       "splits": 32,
-      "decoder": 6333828,
+      "decoder": 6333704,
       "partial": 6291456,
       "scores": 0,
       "ms": [
-        73.03475189208984,
-        73.26207733154297
+        72.92108917236328,
+        73.1361312866211
       ],
-      "tok_s": 13.670836275902825,
+      "mean_ms": 73.02861022949219,
+      "tok_s": 13.693263460135734,
       "errors": [
         [
           0.012348785996437073,
@@ -47,39 +362,78 @@
           1.0
         ]
       ],
-      "peak": 8757632000,
-      "reserved": 8841592832
+      "peak": 8700877824,
+      "reserved": 10565451776
+    },
+    {
+      "batch": 1,
+      "arm": "carbon_cuda",
+      "online_mode": "cuda",
+      "pre": 8691234304,
+      "splits": 29,
+      "decoder": 6260872,
+      "partial": 5701632,
+      "scores": 0,
+      "ms": [
+        46.89100646972656,
+        47.17875289916992
+      ],
+      "mean_ms": 47.03487968444824,
+      "tok_s": 21.26081764658246,
+      "errors": [
+        [
+          0.020344344899058342,
+          0.296875,
+          1.0
+        ],
+        [
+          0.017585095018148422,
+          0.1875,
+          0.0
+        ],
+        [
+          0.020344344899058342,
+          0.296875,
+          1.0
+        ]
+      ],
+      "peak": 8700806144,
+      "reserved": 10567548928
     },
     {
       "batch": 64,
-      "width": 0,
-      "pre": 14397000192,
+      "arm": "stock",
+      "online_mode": "none",
+      "pre": 14340246016,
       "splits": 1,
       "decoder": 292007168,
       "partial": 12582912,
       "scores": 262668288,
       "ms": [
-        919.2560424804688,
-        924.653564453125
+        952.3599243164062,
+        956.7211303710938
       ],
-      "tok_s": 69.4177195664504,
+      "mean_ms": 954.54052734375,
+      "tok_s": 67.04796513784088,
       "errors": [],
-      "peak": 14542360064,
-      "reserved": 14633926656
+      "peak": 14485605888,
+      "reserved": 14923333632
     },
     {
       "batch": 64,
-      "width": 256,
-      "pre": 14117675520,
+      "arm": "prior_triton",
+      "online_mode": "triton_stripe",
+      "pre": 14060921344,
       "splits": 1,
       "decoder": 12682240,
       "partial": 12582912,
       "scores": 0,
       "ms": [
-        2344.363037109375,
-        2362.626953125
+        2355.865478515625,
+        2366.8212890625
       ],
-      "tok_s": 27.193599362981967,
+      "mean_ms": 2361.3433837890625,
+      "tok_s": 27.103216092741338,
       "errors": [
         [
           0.032885756343603134,
@@ -97,110 +451,78 @@
           0.9375
         ]
       ],
-      "peak": 14275618304,
-      "reserved": 14361296896
+      "peak": 14218864128,
+      "reserved": 14935916544
     },
     {
-      "batch": 160,
-      "width": 256,
-      "pre": 22311348736,
-      "splits": 1,
-      "decoder": 31655680,
-      "partial": 31457280,
+      "batch": 64,
+      "arm": "carbon_cuda",
+      "online_mode": "cuda",
+      "pre": 14099266048,
+      "splits": 4,
+      "decoder": 51026944,
+      "partial": 50331648,
       "scores": 0,
       "ms": [
-        5585.3115234375,
-        5579.83837890625
+        692.1922607421875,
+        692.1513061523438
       ],
-      "tok_s": 28.660609378189065,
-      "errors": [],
-      "peak": 22688927232,
-      "reserved": 22814916608
-    }
-  ],
-  "matched": [
-    {
-      "batch": 1,
-      "width": 0,
-      "pre": 8752416768,
-      "splits": 32,
-      "decoder": 10690220,
-      "partial": 6291456,
-      "scores": 4104192,
-      "ms": [
-        48.86105728149414,
-        49.339393615722656
-      ],
-      "tok_s": 20.36650526272364,
-      "errors": [],
-      "peak": 8761988608,
-      "reserved": 8841592832
-    },
-    {
-      "batch": 1,
-      "width": 256,
-      "pre": 8748060160,
-      "splits": 32,
-      "decoder": 6333828,
-      "partial": 6291456,
-      "scores": 0,
-      "ms": [
-        74.33318328857422,
-        74.54412841796875
-      ],
-      "tok_s": 13.433880401751656,
+      "mean_ms": 692.1717834472656,
+      "tok_s": 92.46259603541894,
       "errors": [
         [
-          0.012348785996437073,
-          0.1875,
-          1.0
+          0.032776445150375366,
+          1.46875,
+          0.953125
         ],
         [
-          0.013600168749690056,
-          0.1875,
-          1.0
+          0.033539000898599625,
+          1.1796875,
+          0.953125
         ],
         [
-          0.012348785996437073,
-          0.1875,
-          1.0
+          0.032776445150375366,
+          1.46875,
+          0.953125
         ]
       ],
-      "peak": 8757632000,
-      "reserved": 8841592832,
-      "layer_max": 0.0009747556177899241,
-      "layer_median": 0.0004825546784559265
+      "peak": 14219460096,
+      "reserved": 14906556416
     },
     {
       "batch": 150,
-      "width": 0,
-      "pre": 22111827968,
+      "arm": "stock",
+      "online_mode": "none",
+      "pre": 22055073792,
       "splits": 1,
       "decoder": 684347080,
       "partial": 29491200,
       "scores": 615628800,
       "ms": [
-        2350.320556640625,
-        2302.91357421875
+        2323.08740234375,
+        2343.870361328125
       ],
-      "tok_s": 64.47128847664388,
+      "mean_ms": 2333.4788818359375,
+      "tok_s": 64.28170452606916,
       "errors": [],
-      "peak": 22437293568,
-      "reserved": 22575841280
+      "peak": 22380539392,
+      "reserved": 22873636864
     },
     {
       "batch": 150,
-      "width": 256,
-      "pre": 21456226816,
+      "arm": "prior_triton",
+      "online_mode": "triton_stripe",
+      "pre": 21399472640,
       "splits": 1,
       "decoder": 29679280,
       "partial": 29491200,
       "scores": 0,
       "ms": [
-        5158.6376953125,
-        5113.5751953125
+        5089.12939453125,
+        5095.2919921875
       ],
-      "tok_s": 29.205002193227216,
+      "mean_ms": 5092.210693359375,
+      "tok_s": 29.456754449616795,
       "errors": [
         [
           0.03394537419080734,
@@ -218,39 +540,67 @@
           0.9733333587646484
         ]
       ],
-      "peak": 21811183616,
-      "reserved": 21946695680
+      "peak": 21754429440,
+      "reserved": 22286434304
+    },
+    {
+      "batch": 150,
+      "arm": "carbon_cuda",
+      "online_mode": "cuda",
+      "pre": 21400006144,
+      "splits": 1,
+      "decoder": 30212528,
+      "partial": 29491200,
+      "scores": 0,
+      "ms": [
+        1646.9320068359375,
+        1655.962646484375
+      ],
+      "mean_ms": 1651.4473266601562,
+      "tok_s": 90.8294182796348,
+      "errors": [
+        [
+          0.033104222267866135,
+          2.125,
+          0.9599999785423279
+        ],
+        [
+          0.035824161022901535,
+          1.3125,
+          0.9399999976158142
+        ],
+        [
+          0.033104222267866135,
+          2.125,
+          0.9599999785423279
+        ]
+      ],
+      "peak": 21666489344,
+      "reserved": 22225616896
+    },
+    {
+      "batch": 160,
+      "arm": "stock",
+      "oom": "CUDA out of memory. Tried to allocate 84.00 MiB. GPU 0 has a total capacity of 22.04 GiB of which 69.12 MiB is free. Including non-PyTorch memory, this process has 21.96 GiB memory in use. Of the allocated memory 21.40 GiB is allocated by PyTorch, and 315.57 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://docs.pytorch.org/docs/stable/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf)"
+    },
+    {
+      "batch": 160,
+      "arm": "carbon_cuda",
+      "online_mode": "cuda",
+      "pre": 22254080512,
+      "splits": 1,
+      "decoder": 32190208,
+      "partial": 31457280,
+      "scores": 0,
+      "ms": [
+        1693.5516357421875,
+        1688.5074462890625
+      ],
+      "mean_ms": 1691.029541015625,
+      "tok_s": 94.61691597883305,
+      "errors": [],
+      "peak": 22537287168,
+      "reserved": 22997368832
     }
-  ],
-  "oom": "B160 stock after setup, 23010562048 bytes pre, 729968000 decoder, 31457280 partial, 656670720 scores",
-  "random": [
-    "0 4 1 0.0 0.0",
-    "0 4 65 0.0 0.0",
-    "0 4 31868 0.0 0.0",
-    "ms 0.7741439938545227",
-    "128 4 1 8.93347419150814e-07 2.294778823852539e-06",
-    "128 4 65 3.9525959437014535e-05 0.00011783838272094727",
-    "128 4 31868 5.198040162213147e-05 0.00039386749267578125",
-    "ms 2.6664960384368896",
-    "162 8 57344",
-    "255 206 57344",
-    "256 8 1 8.93347419150814e-07 2.294778823852539e-06",
-    "256 8 65 3.9506983739556745e-05 0.00011783838272094727",
-    "256 8 31868 5.2034331019967794e-05 0.00039386749267578125",
-    "ms 1.7305599451065063",
-    "162 8 57344",
-    "255 206 57344",
-    "150 8 57344",
-    "255 168 57344",
-    "256 4 1 8.93347419150814e-07 2.294778823852539e-06",
-    "256 4 65 3.9525959437014535e-05 0.00011783838272094727",
-    "256 4 31868 5.198040162213147e-05 0.00039386749267578125",
-    "ms 1.602560043334961",
-    "162 8 57344",
-    "255 206 57344",
-    "150 8 57344",
-    "255 168 57344",
-    "255 22 57344",
-    "255 274 57344"
   ]
 }

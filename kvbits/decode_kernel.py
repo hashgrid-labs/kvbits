@@ -5,7 +5,12 @@ pass 2 scans the codes for the probability-weighted sum of codes, which goes bac
 sinks tokens and the recent window stay exact bf16 and join by log-sum-exp. Codes are stored two variables a byte, a level index
 (z + 15) / 2 in each nibble, low nibble for the even variable."""
 
+import ctypes
 from dataclasses import dataclass
+import hashlib
+import os
+import shutil
+import subprocess
 
 import torch
 try:
@@ -27,6 +32,87 @@ except ImportError:  # CPU-only environments (e.g. macOS) without Triton install
 
 LOG2E = 1.4426950408889634
 SUB = 32  # sub-block size (tokens) for Pass-2 block selection and exact reductions
+
+_ONLINE_CUDA_CACHE: dict[str, tuple[ctypes.CDLL, str]] = {}
+
+
+def _load_online_cuda(device: torch.device) -> tuple[ctypes.CDLL, str] | None:
+    """Compile (once per arch + source hash) and load the cooperative head-tiled CUDA online softmax library."""
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return None
+    major, minor = torch.cuda.get_device_capability(device)
+    if major < 8:
+        return None
+    arch = f"sm_{major}{minor}"
+    cu_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_online_cuda.cu")
+    if not os.path.isfile(cu_path):
+        return None
+    with open(cu_path, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()[:12]
+    key = f"{arch}_{digest}"
+    if key in _ONLINE_CUDA_CACHE:
+        return _ONLINE_CUDA_CACHE[key]
+    nvcc = shutil.which("nvcc") or ("/usr/local/cuda/bin/nvcc" if os.path.isfile("/usr/local/cuda/bin/nvcc") else None)
+    if nvcc is None:
+        return None
+    cache_dir = os.environ.get("KVBITS_CUDA_CACHE_DIR", "/tmp")
+    os.makedirs(cache_dir, exist_ok=True)
+    so_path = os.path.join(cache_dir, f"libkvbits_online_{key}.so")
+    meta_path = os.path.join(cache_dir, f"libkvbits_online_{key}.ptxas.txt")
+    ptxas_log = ""
+    if not os.path.isfile(so_path):
+        tmp_so = f"{so_path}.tmp.{os.getpid()}"
+        res = subprocess.run(
+            [nvcc, "-O3", f"-arch={arch}", "--cudart", "shared", "--ptxas-options=-v",
+             "-shared", "-Xcompiler", "-fPIC", cu_path, "-o", tmp_so],
+            capture_output=True, text=True,
+        )
+        if res.returncode != 0:
+            if os.path.exists(tmp_so):
+                os.remove(tmp_so)
+            raise RuntimeError(f"nvcc compilation of _online_cuda.cu failed:\n{res.stdout}\n{res.stderr}")
+        ptxas_log = res.stderr
+        try:
+            with open(meta_path, "w") as mf:
+                mf.write(ptxas_log)
+        except OSError:
+            pass
+        os.replace(tmp_so, so_path)
+    elif os.path.isfile(meta_path):
+        with open(meta_path) as mf:
+            ptxas_log = mf.read()
+
+    lib = ctypes.CDLL(so_path)
+    vp, ci, cl = ctypes.c_void_p, ctypes.c_int, ctypes.c_int64
+    lib.launch_fused_online.argtypes = [
+        ci, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp,
+        ci, ci, ci, ci, ci, cl, ci, ci, ci, ci, vp,
+    ]
+    lib.launch_fused_online.restype = ci
+    lib.launch_finalize_u.argtypes = [vp, vp, vp, vp, vp, vp, ci, ci, ci, ci, ci, ci, vp]
+    lib.launch_finalize_u.restype = ci
+    _ONLINE_CUDA_CACHE[key] = (lib, ptxas_log)
+    return lib, ptxas_log
+
+
+def _choose_online_splits(B: int, Hq: int, device: torch.device) -> int:
+    """Choose split count maximizing SM wave utilization while keeping partial U small at high batch capacity."""
+    sms = torch.cuda.get_device_properties(device).multi_processor_count if device.type == "cuda" else 58
+    nhg = max(1, Hq // 16)
+    if nhg * B < sms:
+        return max(1, sms // (nhg * B))
+    if B > 96:
+        return 1
+    max_s = max(1, 256 // B)
+    best_s, best_eff = 1, 0.0
+    for s in range(1, max_s + 1):
+        ctas = nhg * B * s
+        waves = triton.cdiv(ctas, sms)
+        eff = ctas / (waves * sms)
+        if eff > best_eff + 1e-6:
+            best_eff = eff
+            best_s = s
+    return best_s
 
 
 def pack(Z: torch.Tensor) -> torch.Tensor:
@@ -79,7 +165,7 @@ def _tile(Zp, QT, A, Bs, Cst, Inv, CosT, SinT, pid, t_lo, n_tok, R2_STRIDE, G2, 
 @triton.jit
 def _online(Zp, QT, A, Bs, Cst, Inv, CosT, SinT, U, M, L, t_lo, n_tok, stride, batch_stride, g, start,
             R: tl.constexpr, H: tl.constexpr, BT: tl.constexpr, BK: tl.constexpr, BV: tl.constexpr, NS: tl.constexpr):
-    # Each value stripe recomputes scores. Wider stripes trade fewer scans for 2*H*BV live floats.
+    # Retained from 1e2203f strictly for 3-way benchmark comparison (cfg={"ONLINE_MODE": "triton_stripe", "ONLINE_BV": 256}).
     stripe, split, batch = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     Zp += batch.to(tl.int64) * batch_stride
     h = tl.arange(0, H)
@@ -183,15 +269,16 @@ def _select_blocks(M_in, L_in, Me, Le, Mt_out, InvLt_out, Lcoded_out, Lkept_out,
         mb = tl.load(M_in + b[:, None] * H + h[None, :], mask=valid[:, None], other=float("-inf"))
         mc = tl.maximum(mc, tl.max(mb, 0))
     mt = tl.maximum(mc, me)
+    safe_mt = tl.where(mt == float("-inf"), 0.0, mt)
     lc = tl.zeros((H,), tl.float32)
     for b0 in range(0, nb_sub, BLK):
         b = b0 + tl.arange(0, BLK)
         valid = b < nb_sub
         mb = tl.load(M_in + b[:, None] * H + h[None, :], mask=valid[:, None], other=float("-inf"))
         lb = tl.load(L_in + b[:, None] * H + h[None, :], mask=valid[:, None], other=0.0)
-        lc += tl.sum(lb * tl.exp2(mb - mt[None, :]), 0)
-    lt = lc + le * tl.exp2(me - mt)
-    inv_lt = 1.0 / lt
+        lc += tl.sum(lb * tl.exp2(mb - safe_mt[None, :]), 0)
+    lt = lc + le * tl.exp2(me - safe_mt)
+    inv_lt = tl.where(lt > 0.0, 1.0 / lt, 0.0)
     tl.store(Mt_out + h, mt)
     tl.store(InvLt_out + h, inv_lt)
     tl.store(Lcoded_out + h, lc)
@@ -203,7 +290,7 @@ def _select_blocks(M_in, L_in, Me, Le, Mt_out, InvLt_out, Lcoded_out, Lkept_out,
             valid = b < nb_sub
             mb = tl.load(M_in + b[:, None] * H + h[None, :], mask=valid[:, None], other=float("-inf"))
             lb = tl.load(L_in + b[:, None] * H + h[None, :], mask=valid[:, None], other=0.0)
-            w = lb * tl.exp2(mb - mt[None, :])
+            w = lb * tl.exp2(mb - safe_mt[None, :])
             keep = valid & (tl.max(w * inv_lt[None, :], 1) >= skip_eps)
             keep_i = keep.to(tl.int32)
             pos = offset + tl.cumsum(keep_i, 0) - 1
@@ -362,36 +449,64 @@ class Decoder:
     """Why: a decode step's attention for one layer: query heads q [Hq, d] or [B, Hq, d] at RoPE already applied, over codes Zp [S, r / 2]
     or [B, S, r / 2] whose tokens [t_lo, t_hi) are coded, plus exact keys and values kx, vx [H_kv, n, d] or [B, H_kv, n, d] (the sinks and
     the recent window). skip_eps > 0 enables sparse Pass 2 skipping 32-token blocks whose max-head normalized probability mass is below
-    skip_eps (0.0 = 100% exact)."""
+    skip_eps (0.0 = 100% exact). Opt-in fused online softmax (cfg={'ONLINE': 1} or {'ONLINE_BV': 256}) eliminates the [B, Hq, S] score buffer."""
 
     def __init__(self, r: int, Hq: int, Hkv: int, d: int, theta: float, S_max: int, device: torch.device,
-                 cfg: dict[str, int] | None = None, skip_eps: float = 0.0, B: int = 1,
+                 cfg: dict[str, int | str] | None = None, skip_eps: float = 0.0, B: int = 1,
                  inv_freq: torch.Tensor | None = None) -> None:
         self.r, self.Hq, self.Hkv, self.d, self.B = r, Hq, Hkv, d, B
         self.g = Hq // Hkv
         self.skip_eps = float(skip_eps)
         self.inv = (inv_freq.to(device=device, dtype=torch.float32) if inv_freq is not None else (1.0 / (theta ** (torch.arange(0, d, 2, device=device, dtype=torch.float32) / d)))).contiguous()
         self.scale = LOG2E / d ** 0.5
-        self.cfg = _default_cfg(r, S_max, Hq) | (cfg or {})
-        self.BT = self.cfg["BT1"]
+        self.cfg: dict[str, int | str] = dict(_default_cfg(r, S_max, Hq))
+        if cfg:
+            self.cfg.update(cfg)
+        self.BT = int(self.cfg["BT1"])
         nb = triton.cdiv(S_max, self.BT)
         self.nb_sub = nb * (self.BT // SUB)
         off = torch.arange(self.BT, device=device, dtype=torch.float64)[:, None] * self.inv.double()[None, :]
         self.cosT, self.sinT = off.cos().float().contiguous(), off.sin().float().contiguous()
-        # Opt-in prototype. Sparse selection still needs individual scores.
-        self.online = (self.cfg.get("ONLINE_BV", 0) in (64, 128, 256) and self.skip_eps == 0
-                       and (r, Hq, d) == (1536, 32, 128) and self.BT == 64 and device.type == "cuda")
-        self.splits = max(1, triton.cdiv(self.cfg["SPLITS"], B))
+
+        want_online = bool(self.cfg.get("ONLINE", 0) or self.cfg.get("ONLINE_BV", 0))
+        mode = str(self.cfg.get("ONLINE_MODE", "cuda"))
+        self.online_mode = "none"
+        self._cuda_lib: ctypes.CDLL | None = None
+        self.ptxas_log = ""
+        self.cosB: torch.Tensor | None = None
+        self.sinB: torch.Tensor | None = None
+
+        if want_online and self.skip_eps == 0.0 and device.type == "cuda":
+            if mode == "triton_stripe":
+                if int(self.cfg.get("ONLINE_BV", 0)) in (64, 128, 256) and (r, Hq, d) == (1536, 32, 128) and self.BT == 64:
+                    self.online_mode = "triton_stripe"
+            elif r in (1024, 1536, 2048) and Hq % 16 == 0 and d == 128 and self.BT >= 32:
+                loaded = _load_online_cuda(device)
+                if loaded is not None:
+                    self._cuda_lib, self.ptxas_log = loaded
+                    self.online_mode = "cuda"
+
+        self.online = self.online_mode != "none"
+        if self.online_mode == "cuda":
+            self.splits = int(self.cfg["ONLINE_SPLITS"]) if "ONLINE_SPLITS" in self.cfg else _choose_online_splits(B, Hq, device)
+            max_tiles32 = triton.cdiv(S_max + 64, 32)
+            blk_off = (torch.arange(max_tiles32, device=device, dtype=torch.float64) * 32.0)[:, None] * self.inv.double()[None, :]
+            self.cosB = blk_off.cos().float().contiguous()
+            self.sinB = blk_off.sin().float().contiguous()
+        else:
+            self.splits = max(1, triton.cdiv(int(self.cfg["SPLITS"]), B))
+
         if self.online:
             self.nb_sub = self.splits
         self.S = None if self.online else torch.empty(B, Hq, nb * self.BT, device=device)
         self.M = torch.empty(B, self.nb_sub, Hq, device=device)
         self.Lsum = torch.empty(B, self.nb_sub, Hq, device=device)
+        self.L16 = torch.empty(B, self.splits, Hq, device=device) if self.online_mode == "cuda" else None
         self.Mt = torch.empty(B, Hq, device=device)
         self.InvLt = torch.empty(B, Hq, device=device)
         self.Lcoded = torch.empty(B, Hq, device=device)
         self.Lkept = torch.empty(B, Hq, device=device)
-        self.ActIdx = torch.empty(B, self.nb_sub, dtype=torch.int32, device=device)
+        self.ActIdx = torch.empty(B, 1 if self.online else self.nb_sub, dtype=torch.int32, device=device)
         self.ActCount = torch.empty(B, dtype=torch.int32, device=device)
         self.zero_m = torch.full((B, Hq), float("-inf"), device=device)
         self.zero_l = torch.zeros(B, Hq, device=device)
@@ -425,52 +540,101 @@ class Decoder:
     def passes(self, QT: torch.Tensor, A: torch.Tensor, B: torch.Tensor, cst: torch.Tensor, ly: Layer, Zp: torch.Tensor,
                t_lo: int, t_hi: int, me: torch.Tensor | None = None, le: torch.Tensor | None = None,
                z_bar: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        # why: the work that reads the cache and WV: Pass 1 scores, GPU reduction/block selection, Pass 2 values, folded WV bmm
+        # why: the work that reads the cache and WV: fused online single-pass (if self.online) or two-pass scores + values, then folded WV bmm
         Hq, r, c = self.Hq, self.r, self.cfg
         batched = QT.ndim == 3
         Bsz = QT.shape[0] if batched else 1
         assert Bsz <= self.B, f"batch size {Bsz} exceeds Decoder capacity B={self.B}"
-        n = t_hi - t_lo
-        nb = triton.cdiv(n, self.BT)
-        nb_sub = triton.cdiv(n, SUB)
+        n = max(0, t_hi - t_lo)
         R2 = r // 2
         R2_stride = Zp.shape[-1]
         zp_b_stride = Zp.stride(0) if Zp.ndim == 3 else 0
         g2 = R2 if ly.g2 < 0 else ly.g2
-        s2 = ly.s2
+        s2 = 0 if ly.g2 < 0 else ly.s2
+        me_in = self.zero_m[:Bsz] if me is None else me
+        le_in = self.zero_l[:Bsz] if le is None else le
+
+        if self.online_mode == "cuda":
+            assert self._cuda_lib is not None and self.L16 is not None and self.cosB is not None and self.sinB is not None
+            need_tiles = triton.cdiv(max(1, t_hi) + 32, 32)
+            if need_tiles > self.cosB.shape[0]:
+                blk_off = (torch.arange(need_tiles, device=QT.device, dtype=torch.float64) * 32.0)[:, None] * self.inv.double()[None, :]
+                self.cosB = blk_off.cos().float().contiguous()
+                self.sinB = blk_off.sin().float().contiguous()
+            stream = torch.cuda.current_stream(QT.device).cuda_stream
+            rc = self._cuda_lib.launch_fused_online(
+                R2, Zp.data_ptr(), QT.data_ptr(), A.data_ptr(), B.data_ptr(),
+                cst.data_ptr(), self.cosT.data_ptr(), self.sinT.data_ptr(),
+                self.cosB.data_ptr(), self.sinB.data_ptr(),
+                me_in.data_ptr(), self.U.data_ptr(), self.M.data_ptr(),
+                self.Lsum.data_ptr(), self.L16.data_ptr(),
+                Bsz, Hq, t_lo, n, R2_stride, zp_b_stride, g2, s2, self.splits, self.splits, stream,
+            )
+            if rc != 0:
+                raise RuntimeError(f"launch_fused_online failed with error code {rc}")
+            _select_blocks[(Bsz,)](self.M, self.Lsum, me_in, le_in,
+                                   self.Mt, self.InvLt, self.Lcoded, self.Lkept, self.ActIdx, self.ActCount,
+                                   self.splits, self.nb_sub, 0.0, H=Hq, BLK=256, SKIP=False, num_warps=4)
+            u_hkv = torch.empty((self.Hkv, Bsz * self.g, r), dtype=torch.float16, device=QT.device)
+            rc2 = self._cuda_lib.launch_finalize_u(
+                self.U.data_ptr(), self.M.data_ptr(), self.L16.data_ptr(),
+                self.Mt.data_ptr(), self.InvLt.data_ptr(), u_hkv.data_ptr(),
+                Bsz, self.splits, self.splits, Hq, self.Hkv, r, stream,
+            )
+            if rc2 != 0:
+                raise RuntimeError(f"launch_finalize_u failed with error code {rc2}")
+            mt, inv_lt, lcoded = self.Mt[:Bsz], self.InvLt[:Bsz], self.Lcoded[:Bsz]
+            coded_mass = lcoded * inv_lt
+            if not batched:
+                oc = (torch.bmm(u_hkv, ly.WV, out_dtype=torch.float32) * ly.sV[:, None, None]).view(Hq, self.d)
+                oc = oc + coded_mass[0, :, None] * ly.cV_f[self.heads]
+                return oc, mt[0], inv_lt[0], coded_mass[0]
+            oc_hkv = torch.bmm(u_hkv, ly.WV, out_dtype=torch.float32) * ly.sV[:, None, None]
+            oc = oc_hkv.view(self.Hkv, Bsz, self.g, self.d).transpose(0, 1).reshape(Bsz, Hq, self.d)
+            oc = oc + coded_mass[:, :, None] * ly.cV_f[self.heads][None, :, :]
+            return oc, mt, inv_lt, coded_mass
+
         # why: BK and BV must divide g2 and (R2 - g2) so each tile stays cleanly inside either the global or local band slice
-        bk = c["BK"] if (g2 % c["BK"] == 0 and (R2 - g2) % c["BK"] == 0) else 128
-        bv = c["BV"] if (g2 % c["BV"] == 0 and (R2 - g2) % c["BV"] == 0) else 128
-        w2 = c["W2"] if bv == c["BV"] else 4
+        bk_c, bv_c, w2_c = int(c["BK"]), int(c["BV"]), int(c["W2"])
+        bk = bk_c if (g2 % bk_c == 0 and (R2 - g2) % bk_c == 0) else 128
+        bv = bv_c if (g2 % bv_c == 0 and (R2 - g2) % bv_c == 0) else 128
+        w2 = w2_c if bv == bv_c else 4
         use_skip = self.skip_eps > 0.0
-        if self.online:
-            bv = c["ONLINE_BV"]
+
+        if self.online_mode == "triton_stripe":
+            bv_on = int(c["ONLINE_BV"])
             nb_sub = self.splits
-            _online[(R2 // bv, self.splits, Bsz)](
+            _online[(R2 // bv_on, self.splits, Bsz)](
                 Zp, QT, A, B, cst, self.inv, self.cosT, self.sinT, self.U, self.M, self.Lsum,
-                t_lo, n, R2_stride, zp_b_stride, g2, s2, r, Hq, self.BT, bk, bv, self.splits,
-                num_warps=c.get("ONLINE_WARPS", 8), num_stages=1)
+                t_lo, n, R2_stride, zp_b_stride, g2, s2, r, Hq, self.BT, bk, bv_on, self.splits,
+                num_warps=int(c.get("ONLINE_WARPS", 8)), num_stages=1)
         else:
             assert self.S is not None
+            nb = triton.cdiv(n, self.BT)
+            nb_sub = triton.cdiv(n, SUB)
             NP = self.S.shape[2]
             _scores[(nb, Bsz)](Zp, QT, A, B, cst, self.inv, self.cosT, self.sinT, self.S, self.M, self.Lsum,
                                t_lo, n, NP, self.nb_sub, R2_stride, zp_b_stride, g2, s2,
-                               R2=R2, H=Hq, BT=self.BT, BK=bk, NF=self.d // 2, STAGES=c["ST1"], num_warps=c["W1"])
-        _select_blocks[(Bsz,)](self.M, self.Lsum, self.zero_m if me is None else me, self.zero_l if le is None else le,
+                               R2=R2, H=Hq, BT=self.BT, BK=bk, NF=self.d // 2, STAGES=int(c["ST1"]), num_warps=int(c["W1"]))
+
+        _select_blocks[(Bsz,)](self.M, self.Lsum, me_in, le_in,
                                self.Mt, self.InvLt, self.Lcoded, self.Lkept, self.ActIdx, self.ActCount,
                                nb_sub, self.nb_sub, self.skip_eps, H=Hq, BLK=256, SKIP=use_skip, num_warps=4)
-        if self.online:
+        if self.online_mode == "triton_stripe":
             u_sum = torch.empty_like(self.U[:Bsz, 0], memory_format=torch.contiguous_format)
             _merge[(r // 256, Bsz * Hq)](self.U, self.M, self.Mt, u_sum, self.splits, r, Hq)
         else:
+            assert self.S is not None
+            NP = self.S.shape[2]
             if use_skip:
                 _values_sparse[(R2 // bv, self.splits, Bsz)](Zp, self.S, self.Mt, self.ActIdx, self.ActCount, self.U,
                                                              t_lo, n, NP, self.nb_sub, self.splits, R2_stride, zp_b_stride, g2, s2,
-                                                             R2=R2, H=Hq, BT=SUB, BV=bv, STAGES=c["ST2"], num_warps=w2)
+                                                             R2=R2, H=Hq, BT=SUB, BV=bv, STAGES=int(c["ST2"]), num_warps=w2)
             else:
-                per = triton.cdiv(triton.cdiv(n, self.splits), c["BT2"]) * c["BT2"]
+                bt2 = int(c["BT2"])
+                per = triton.cdiv(triton.cdiv(n, self.splits), bt2) * bt2
                 _values[(R2 // bv, self.splits, Bsz)](Zp, self.S, self.Mt, self.U, t_lo, n, NP, per, self.splits, R2_stride, zp_b_stride,
-                                                      g2, s2, R2=R2, H=Hq, BT=c["BT2"], BV=bv, STAGES=c["ST2"], num_warps=w2)
+                                                      g2, s2, R2=R2, H=Hq, BT=bt2, BV=bv, STAGES=int(c["ST2"]), num_warps=w2)
             u_sum = self.U[:Bsz, 0] if self.splits == 1 else self.U[:Bsz].sum(1)
         mt, inv_lt, lcoded, lkept = self.Mt[:Bsz], self.InvLt[:Bsz], self.Lcoded[:Bsz], self.Lkept[:Bsz]
         u_norm = (2 * u_sum + lkept[:, :, None]) * inv_lt[:, :, None]
