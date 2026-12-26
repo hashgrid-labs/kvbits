@@ -303,7 +303,7 @@ class KVBitsCache(Cache):
     """Drop-in Hugging Face Cache storing all layers' past KV cache as one int4 code per token + exact sinks/window."""
 
     def __init__(self, codec: Codec, max_len: int = 32_768, batch_size: int = 1,
-                 dtype: torch.dtype = torch.bfloat16, skip_eps: float = 0.0) -> None:
+                 dtype: torch.dtype = torch.bfloat16, skip_eps: float = 0.0, online_bv: int = 0) -> None:
         self.codec = codec
         self.max_len = max_len
         self._batch_size = batch_size
@@ -316,7 +316,8 @@ class KVBitsCache(Cache):
         self.kx = torch.zeros(L, batch_size, H, self.sinks + self.window, d, device=dev, dtype=dtype)
         self.vx = torch.zeros_like(self.kx)
         self.Zp = torch.zeros(batch_size, max_len, codec.r // 2, device=dev, dtype=torch.uint8)
-        self.dec = Decoder(codec.r_layer, codec.H_q, H, d, codec.theta, max_len, dev, skip_eps=skip_eps, B=batch_size, inv_freq=codec.inv_freq) if dev.type == "cuda" else None
+        self.dec = Decoder(codec.r_layer, codec.H_q, H, d, codec.theta, max_len, dev,
+                           cfg={"ONLINE_BV": online_bv}, skip_eps=skip_eps, B=batch_size, inv_freq=codec.inv_freq) if dev.type == "cuda" else None
         self._seen = 0
         self._prefill_h: torch.Tensor | None = None
         self._prefill_n = 0

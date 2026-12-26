@@ -45,21 +45,8 @@ def _nibbles(zp):
 
 
 @triton.jit
-def _scores(Zp, QT, A, Bs, Cst, Inv, CosT, SinT, S_out, M_out, L_out, t_lo, n_tok, NP, NB_SUB, R2_STRIDE, ZP_B_STRIDE, G2, S2,
-            R2: tl.constexpr, H: tl.constexpr, BT: tl.constexpr, BK: tl.constexpr, NF: tl.constexpr, STAGES: tl.constexpr):
-    # why: pass 1: scores (log2 units) of tokens t_lo + [pid BT, pid BT + BT) for all H query heads, plus per-32-token sub-block max and
-    # sum of exp2. Zp is loaded (BT, BK) contiguous along BK for coalesced 128-bit vector loads; QT holds 2 q~ transposed as [B, 2 R2, H].
-    # For global+band sharded codes (R2 < R2_STRIDE), k0 < G2 reads global bytes [0, G2) and k0 >= G2 reads local bytes [S2, S2 + R2 - G2).
-    pid = tl.program_id(0)
-    pb = tl.program_id(1)
-    Zp = Zp + pb.to(tl.int64) * ZP_B_STRIDE
-    QT = QT + pb.to(tl.int64) * (2 * R2) * H
-    A = A + pb * NF * H
-    Bs = Bs + pb * NF * H
-    Cst = Cst + pb * H
-    S_out = S_out + pb.to(tl.int64) * H * NP
-    M_out = M_out + pb.to(tl.int64) * NB_SUB * H
-    L_out = L_out + pb.to(tl.int64) * NB_SUB * H
+def _tile(Zp, QT, A, Bs, Cst, Inv, CosT, SinT, pid, t_lo, n_tok, R2_STRIDE, G2, S2,
+          R2: tl.constexpr, H: tl.constexpr, BT: tl.constexpr, BK: tl.constexpr, NF: tl.constexpr, STAGES: tl.constexpr):
     i = pid * BT + tl.arange(0, BT)
     valid = i < n_tok
     t = t_lo + i
@@ -86,6 +73,78 @@ def _scores(Zp, QT, A, Bs, Cst, Inv, CosT, SinT, S_out, M_out, L_out, t_lo, n_to
     acc = tl.dot(tl.load(SinT + oi[:, None] * NF + f[None, :]), b * cb - a * sb, acc, input_precision="ieee")
     s = acc + tl.load(Cst + h)[None, :]
     s = tl.where(valid[:, None], s, float("-inf"))
+    return s
+
+
+@triton.jit
+def _online(Zp, QT, A, Bs, Cst, Inv, CosT, SinT, U, M, L, t_lo, n_tok, stride, batch_stride, g, start,
+            R: tl.constexpr, H: tl.constexpr, BT: tl.constexpr, BK: tl.constexpr, BV: tl.constexpr, NS: tl.constexpr):
+    # Each value stripe recomputes scores. Wider stripes trade fewer scans for 2*H*BV live floats.
+    stripe, split, batch = tl.program_id(0), tl.program_id(1), tl.program_id(2)
+    Zp += batch.to(tl.int64) * batch_stride
+    h = tl.arange(0, H)
+    j = stripe * BV + tl.arange(0, BV)
+    raw = tl.where(j < g, j, start + j - g)
+    col = tl.where(raw < stride, raw, raw - (stride - g))
+    m = tl.full((H,), -float("inf"), tl.float32)
+    l = tl.zeros((H,), tl.float32)
+    u = tl.zeros((H, BV), tl.float32)
+    v = tl.zeros((H, BV), tl.float32)
+    for pid in tl.range(split, tl.cdiv(n_tok, BT), NS, num_stages=1):
+        s = _tile(Zp, QT + batch * R * H, A + batch * 64 * H, Bs + batch * 64 * H, Cst + batch * H,
+                  Inv, CosT, SinT, pid, t_lo, n_tok, stride, g, start, R // 2, H, BT, BK, 64, 2)
+        new = tl.maximum(m, tl.max(s, 0))
+        scale = tl.exp2(m - new)
+        prob = tl.exp2(s - new[None, :])
+        l = l * scale + tl.sum(prob, 0)
+        m = new
+        i = pid * BT + tl.arange(0, BT)
+        z = tl.load(Zp + (t_lo + i)[:, None].to(tl.int64) * stride + col[None, :], i[:, None] < n_tok, 0)
+        lo, hi = _nibbles(z)
+        w = tl.trans(prob.to(tl.float16))
+        u = tl.dot(w, lo, u * scale[:, None])
+        v = tl.dot(w, hi, v * scale[:, None])
+    idx = (batch * NS + split) * H + h
+    if stripe == 0:
+        tl.store(M + idx, m)
+        tl.store(L + idx, l)
+    out = U + idx[:, None] * R + j[None, :]
+    tl.store(out, u)
+    tl.store(out + R // 2, v)
+
+
+@triton.jit
+def _merge(U, M, Mt, Out, NS: tl.constexpr, R: tl.constexpr, H: tl.constexpr):
+    bh = tl.program_id(1)
+    j = tl.program_id(0) * 256 + tl.arange(0, 256)
+    m = tl.load(Mt + bh)
+    acc = tl.zeros((256,), tl.float32)
+    for split in range(NS):
+        idx = (bh // H * NS + split) * H + bh % H
+        acc += tl.load(U + idx * R + j) * tl.exp2(tl.load(M + idx) - m)
+    tl.store(Out + bh * R + j, acc)
+
+
+@triton.jit
+def _scores(Zp, QT, A, Bs, Cst, Inv, CosT, SinT, S_out, M_out, L_out, t_lo, n_tok, NP, NB_SUB, R2_STRIDE, ZP_B_STRIDE, G2, S2,
+            R2: tl.constexpr, H: tl.constexpr, BT: tl.constexpr, BK: tl.constexpr, NF: tl.constexpr, STAGES: tl.constexpr):
+    # why: pass 1: scores (log2 units) of tokens t_lo + [pid BT, pid BT + BT) for all H query heads, plus per-32-token sub-block max and
+    # sum of exp2. Zp is loaded (BT, BK) contiguous along BK for coalesced 128-bit vector loads; QT holds 2 q~ transposed as [B, 2 R2, H].
+    # For global+band sharded codes (R2 < R2_STRIDE), k0 < G2 reads global bytes [0, G2) and k0 >= G2 reads local bytes [S2, S2 + R2 - G2).
+    pid = tl.program_id(0)
+    pb = tl.program_id(1)
+    Zp = Zp + pb.to(tl.int64) * ZP_B_STRIDE
+    QT = QT + pb.to(tl.int64) * (2 * R2) * H
+    A = A + pb * NF * H
+    Bs = Bs + pb * NF * H
+    Cst = Cst + pb * H
+    S_out = S_out + pb.to(tl.int64) * H * NP
+    M_out = M_out + pb.to(tl.int64) * NB_SUB * H
+    L_out = L_out + pb.to(tl.int64) * NB_SUB * H
+    s = _tile(Zp, QT, A, Bs, Cst, Inv, CosT, SinT, pid, t_lo, n_tok, R2_STRIDE, G2, S2, R2, H, BT, BK, NF, STAGES)
+    i = pid * BT + tl.arange(0, BT)
+    valid = i < n_tok
+    h = tl.arange(0, H)
     tl.store(S_out + h[:, None] * NP + i[None, :], tl.trans(s), mask=valid[None, :])
     # why: emit per-32-token sub-block stats so Pass 2 gets fine block-skipping granularity while Pass 1 keeps BT=64 bandwidth
     NSUB: tl.constexpr = BT // 32
@@ -319,7 +378,13 @@ class Decoder:
         self.nb_sub = nb * (self.BT // SUB)
         off = torch.arange(self.BT, device=device, dtype=torch.float64)[:, None] * self.inv.double()[None, :]
         self.cosT, self.sinT = off.cos().float().contiguous(), off.sin().float().contiguous()
-        self.S = torch.empty(B, Hq, nb * self.BT, device=device)
+        # Opt-in prototype. Sparse selection still needs individual scores.
+        self.online = (self.cfg.get("ONLINE_BV", 0) in (64, 128, 256) and self.skip_eps == 0
+                       and (r, Hq, d) == (1536, 32, 128) and self.BT == 64 and device.type == "cuda")
+        self.splits = max(1, triton.cdiv(self.cfg["SPLITS"], B))
+        if self.online:
+            self.nb_sub = self.splits
+        self.S = None if self.online else torch.empty(B, Hq, nb * self.BT, device=device)
         self.M = torch.empty(B, self.nb_sub, Hq, device=device)
         self.Lsum = torch.empty(B, self.nb_sub, Hq, device=device)
         self.Mt = torch.empty(B, Hq, device=device)
@@ -330,7 +395,6 @@ class Decoder:
         self.ActCount = torch.empty(B, dtype=torch.int32, device=device)
         self.zero_m = torch.full((B, Hq), float("-inf"), device=device)
         self.zero_l = torch.zeros(B, Hq, device=device)
-        self.splits = max(1, triton.cdiv(self.cfg["SPLITS"], B))
         self.U = torch.empty(B, self.splits, Hq, r, device=device)
         self.heads = torch.arange(Hq, device=device) // self.g
 
@@ -369,7 +433,6 @@ class Decoder:
         n = t_hi - t_lo
         nb = triton.cdiv(n, self.BT)
         nb_sub = triton.cdiv(n, SUB)
-        NP = self.S.shape[2]
         R2 = r // 2
         R2_stride = Zp.shape[-1]
         zp_b_stride = Zp.stride(0) if Zp.ndim == 3 else 0
@@ -379,22 +442,36 @@ class Decoder:
         bk = c["BK"] if (g2 % c["BK"] == 0 and (R2 - g2) % c["BK"] == 0) else 128
         bv = c["BV"] if (g2 % c["BV"] == 0 and (R2 - g2) % c["BV"] == 0) else 128
         w2 = c["W2"] if bv == c["BV"] else 4
-        _scores[(nb, Bsz)](Zp, QT, A, B, cst, self.inv, self.cosT, self.sinT, self.S, self.M, self.Lsum,
-                           t_lo, n, NP, self.nb_sub, R2_stride, zp_b_stride, g2, s2,
-                           R2=R2, H=Hq, BT=self.BT, BK=bk, NF=self.d // 2, STAGES=c["ST1"], num_warps=c["W1"])
         use_skip = self.skip_eps > 0.0
+        if self.online:
+            bv = c["ONLINE_BV"]
+            nb_sub = self.splits
+            _online[(R2 // bv, self.splits, Bsz)](
+                Zp, QT, A, B, cst, self.inv, self.cosT, self.sinT, self.U, self.M, self.Lsum,
+                t_lo, n, R2_stride, zp_b_stride, g2, s2, r, Hq, self.BT, bk, bv, self.splits,
+                num_warps=c.get("ONLINE_WARPS", 8), num_stages=1)
+        else:
+            assert self.S is not None
+            NP = self.S.shape[2]
+            _scores[(nb, Bsz)](Zp, QT, A, B, cst, self.inv, self.cosT, self.sinT, self.S, self.M, self.Lsum,
+                               t_lo, n, NP, self.nb_sub, R2_stride, zp_b_stride, g2, s2,
+                               R2=R2, H=Hq, BT=self.BT, BK=bk, NF=self.d // 2, STAGES=c["ST1"], num_warps=c["W1"])
         _select_blocks[(Bsz,)](self.M, self.Lsum, self.zero_m if me is None else me, self.zero_l if le is None else le,
                                self.Mt, self.InvLt, self.Lcoded, self.Lkept, self.ActIdx, self.ActCount,
                                nb_sub, self.nb_sub, self.skip_eps, H=Hq, BLK=256, SKIP=use_skip, num_warps=4)
-        if use_skip:
-            _values_sparse[(R2 // bv, self.splits, Bsz)](Zp, self.S, self.Mt, self.ActIdx, self.ActCount, self.U,
-                                                         t_lo, n, NP, self.nb_sub, self.splits, R2_stride, zp_b_stride, g2, s2,
-                                                         R2=R2, H=Hq, BT=SUB, BV=bv, STAGES=c["ST2"], num_warps=w2)
+        if self.online:
+            u_sum = torch.empty_like(self.U[:Bsz, 0], memory_format=torch.contiguous_format)
+            _merge[(r // 256, Bsz * Hq)](self.U, self.M, self.Mt, u_sum, self.splits, r, Hq)
         else:
-            per = triton.cdiv(triton.cdiv(n, self.splits), c["BT2"]) * c["BT2"]
-            _values[(R2 // bv, self.splits, Bsz)](Zp, self.S, self.Mt, self.U, t_lo, n, NP, per, self.splits, R2_stride, zp_b_stride,
-                                                  g2, s2, R2=R2, H=Hq, BT=c["BT2"], BV=bv, STAGES=c["ST2"], num_warps=w2)
-        u_sum = self.U[:Bsz, 0] if self.splits == 1 else self.U[:Bsz].sum(1)
+            if use_skip:
+                _values_sparse[(R2 // bv, self.splits, Bsz)](Zp, self.S, self.Mt, self.ActIdx, self.ActCount, self.U,
+                                                             t_lo, n, NP, self.nb_sub, self.splits, R2_stride, zp_b_stride, g2, s2,
+                                                             R2=R2, H=Hq, BT=SUB, BV=bv, STAGES=c["ST2"], num_warps=w2)
+            else:
+                per = triton.cdiv(triton.cdiv(n, self.splits), c["BT2"]) * c["BT2"]
+                _values[(R2 // bv, self.splits, Bsz)](Zp, self.S, self.Mt, self.U, t_lo, n, NP, per, self.splits, R2_stride, zp_b_stride,
+                                                      g2, s2, R2=R2, H=Hq, BT=c["BT2"], BV=bv, STAGES=c["ST2"], num_warps=w2)
+            u_sum = self.U[:Bsz, 0] if self.splits == 1 else self.U[:Bsz].sum(1)
         mt, inv_lt, lcoded, lkept = self.Mt[:Bsz], self.InvLt[:Bsz], self.Lcoded[:Bsz], self.Lkept[:Bsz]
         u_norm = (2 * u_sum + lkept[:, :, None]) * inv_lt[:, :, None]
         if use_skip and z_bar is not None:
