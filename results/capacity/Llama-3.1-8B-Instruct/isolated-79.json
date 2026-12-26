@@ -1,0 +1,14 @@
+{
+ "model": "Llama-3.1-8B-Instruct",
+ "S": 32000,
+ "pair": "sector1536_long",
+ "bf16": {},
+ "kvbits": {
+  "79": {
+   "mem_GB": 23.14,
+   "peak_allocated_GB": 23.256
+  }
+ },
+ "decoder": "online_cuda",
+ "probe": true
+}

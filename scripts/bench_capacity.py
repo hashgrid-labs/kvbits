@@ -14,6 +14,7 @@ def main() -> None:
     parser.add_argument("--start", type=int, required=True, help="First batch in the ascending sweep")
     parser.add_argument("--stop", type=int, required=True, help="Largest batch to try (inclusive)")
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--online", action="store_true", help="Require the fused CUDA decoder")
     args = parser.parse_args()
     if not 1 <= args.start < args.stop:
         parser.error("require 1 <= start < stop")
@@ -30,6 +31,8 @@ def main() -> None:
             "--kvbits-only", "--pair", "sector1536_long", "--S", "32000",
             "--batches", ",".join(map(str, batches)), "--output", str(path),
         ]
+        if args.online:
+            cmd.append("--online")
         if probe:
             cmd.append("--probe")
         subprocess.run(cmd, check=True)

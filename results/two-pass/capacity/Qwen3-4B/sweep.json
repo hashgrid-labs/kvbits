@@ -1,0 +1,61 @@
+{
+ "model": "Qwen3-4B",
+ "S": 32000,
+ "pair": "sector1536_long",
+ "bf16": {},
+ "kvbits": {
+  "149": {
+   "mem_GB": 21.96,
+   "peak_allocated_GB": 22.24
+  },
+  "150": {
+   "mem_GB": 22.05,
+   "peak_allocated_GB": 22.332
+  },
+  "151": {
+   "mem_GB": 22.14,
+   "peak_allocated_GB": 22.423
+  },
+  "152": {
+   "mem_GB": 22.23,
+   "peak_allocated_GB": 22.515
+  },
+  "153": {
+   "mem_GB": 22.32,
+   "peak_allocated_GB": 22.606
+  },
+  "154": {
+   "mem_GB": 22.41,
+   "peak_allocated_GB": 22.698
+  },
+  "155": {
+   "mem_GB": 22.5,
+   "peak_allocated_GB": 22.789
+  },
+  "156": {
+   "mem_GB": 22.59,
+   "peak_allocated_GB": 22.881
+  },
+  "157": {
+   "mem_GB": 22.68,
+   "peak_allocated_GB": 22.972
+  },
+  "158": {
+   "mem_GB": 22.77,
+   "peak_allocated_GB": 23.063
+  },
+  "159": {
+   "mem_GB": 22.86,
+   "peak_allocated_GB": 23.155
+  },
+  "160": {
+   "mem_GB": 22.95,
+   "peak_allocated_GB": 23.246
+  },
+  "161": {
+   "oom": "OOM",
+   "stage": "capture and decode"
+  }
+ },
+ "probe": true
+}

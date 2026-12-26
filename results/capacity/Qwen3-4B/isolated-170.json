@@ -1,0 +1,14 @@
+{
+ "model": "Qwen3-4B",
+ "S": 32000,
+ "pair": "sector1536_long",
+ "bf16": {},
+ "kvbits": {
+  "170": {
+   "oom": "OOM",
+   "stage": "capture and decode"
+  }
+ },
+ "decoder": "online_cuda",
+ "probe": true
+}

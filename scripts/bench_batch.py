@@ -56,7 +56,12 @@ def main() -> None:
     p.add_argument("--kvbits-only", action="store_true", help="Skip the baseline when testing large batches")
     p.add_argument("--probe", action="store_true", help="Check decode and encode capacity without timing")
     p.add_argument("--output", help="Alternate results file (required for partial runs)")
+    p.add_argument("--online", action="store_true", help="Require the fused CUDA decoder")
+    p.add_argument("--two-pass", action="store_true", help="Use the two-pass Triton decoder")
     args = p.parse_args()
+    if args.online and args.two_pass:
+        p.error("--online and --two-pass are mutually exclusive")
+    use_online = not args.two_pass
     if (args.kvbits_only or args.probe) and not args.output:
         p.error("--output is required for partial runs")
     if args.probe and not args.kvbits_only:
@@ -64,6 +69,7 @@ def main() -> None:
     batches = [int(x) for x in args.batches.split(",")]
     S = args.S
 
+    torch.manual_seed(2026)
     kvb.register_attention()
     with gpu_lock(), torch.no_grad():
         bf_res: dict[int, dict[str, float | str]] = {}
@@ -104,7 +110,9 @@ def main() -> None:
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats()
                 stage = "allocation"
-                cache = kvb.KVBitsCache(codec, max_len=S + 64, batch_size=B)
+                cache = kvb.KVBitsCache(codec, max_len=S + 64, batch_size=B, online=use_online)
+                if args.online and cache.dec.online_mode != "cuda":
+                    raise RuntimeError("Fused CUDA decoder unavailable")
                 cache.Zp[:, :S].random_(0, 256)
                 cache.kx.normal_(0, 0.5)
                 cache.vx.normal_(0, 0.5)
@@ -112,7 +120,7 @@ def main() -> None:
                 cp = torch.tensor([S], device=DEV)
                 # Ensure steady-state position S (not a 16-token flush boundary) during CUDA graph capture
                 def step() -> object:
-                    cache._seen = S + 1
+                    cache._seen = S
                     return model(tok, past_key_values=cache, cache_position=cp, use_cache=True, logits_to_keep=1)
 
                 mem = torch.cuda.memory_allocated() / 1e9
@@ -164,6 +172,7 @@ def main() -> None:
                 break
 
         out = {"model": os.environ.get("KVBITS_MODEL", MODEL), "S": S, "pair": args.pair, "bf16": bf_res, "kvbits": kv_res}
+        out["decoder"] = "online_cuda" if use_online else "two_pass"
         if args.probe:
             out["probe"] = True
         out_path = args.output or os.path.join(RESULTS, f"bench_batch_{args.pair}_S{S}.json")

@@ -304,7 +304,7 @@ class KVBitsCache(Cache):
 
     def __init__(self, codec: Codec, max_len: int = 32_768, batch_size: int = 1,
                  dtype: torch.dtype = torch.bfloat16, skip_eps: float = 0.0,
-                 online: bool = False, online_bv: int = 0, online_mode: str = "cuda") -> None:
+                 online: bool = True, online_bv: int = 0, online_mode: str = "cuda") -> None:
         self.codec = codec
         self.max_len = max_len
         self._batch_size = batch_size

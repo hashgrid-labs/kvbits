@@ -34,3 +34,6 @@ kvbits = "kvbits.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["kvbits*"]
+
+[tool.setuptools.package-data]
+kvbits = ["*.cu"]

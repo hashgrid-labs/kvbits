@@ -82,15 +82,15 @@ def test_online() -> None:
         torch.manual_seed(42)
         codec = kvb.Codec.load(ckpt_path, device=DEV)
 
-        # 1. Default & sparse guards
-        cache_stock = kvb.KVBitsCache(codec, max_len=32064, batch_size=2)
+        # 1. Explicit two-pass & sparse guards
+        cache_stock = kvb.KVBitsCache(codec, max_len=32064, batch_size=2, online=False)
         assert not cache_stock.dec.online and cache_stock.dec.S is not None
         args = (1536, 32, 8, 128, codec.theta, 32064, DEV)
         assert not Decoder(*args, cfg={"ONLINE": 1}, skip_eps=0.01).online
         assert not Decoder(1536, 12, 4, 128, codec.theta, 1024, DEV, cfg={"ONLINE": 1}).online
 
-        # 2. Online initialization & zero-S-allocation check (both online=True and online_bv=256)
-        cache_on = kvb.KVBitsCache(codec, max_len=32064, batch_size=2, online=True)
+        # 2. Default online=True initialization & zero-S-allocation check (default, online=True, and online_bv=256)
+        cache_on = kvb.KVBitsCache(codec, max_len=32064, batch_size=2)
         assert cache_on.dec.online and cache_on.dec.online_mode == "cuda" and cache_on.dec.S is None
         dec_bv = Decoder(*args, B=2, inv_freq=codec.inv_freq, cfg={"ONLINE_BV": 256})
         assert dec_bv.online and dec_bv.online_mode == "cuda" and dec_bv.S is None

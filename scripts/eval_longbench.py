@@ -605,7 +605,12 @@ def main() -> None:
     p.add_argument("--max-samples", type=int, default=50)
     p.add_argument("--max-prompt", type=int, default=31500)
     p.add_argument("--tag", default="")
+    p.add_argument("--online", action="store_true", help="Require the fused CUDA decoder")
     args = p.parse_args()
+    if args.online:
+        if args.arm != "kvbits":
+            p.error("--online requires --arm kvbits")
+        args.tag = "online" + ("_" + args.tag if args.tag else "")
     tasks = [t.strip() for t in args.tasks.split(",") if t.strip()]
 
     tag = f"_{args.tag}" if args.tag else ""
@@ -647,7 +652,9 @@ def main() -> None:
                 lens.append(ids.shape[1])
                 kw: dict = {"max_new_tokens": max_gen, "do_sample": False, "use_cache": True, "pad_token_id": tok.eos_token_id}
                 if args.arm == "kvbits" and codec is not None:
-                    kw["past_key_values"] = kvb.KVBitsCache(codec, max_len=ids.shape[1] + max_gen + 32)
+                    kw["past_key_values"] = kvb.KVBitsCache(codec, max_len=ids.shape[1] + max_gen + 32, online=args.online)
+                    if args.online and kw["past_key_values"].dec.online_mode != "cuda":
+                        raise RuntimeError("Fused CUDA decoder unavailable")
                 elif args.arm == "kvbits_snapkv" and codec is not None:
                     kw["past_key_values"] = _KVBitsSnapCache(codec, max_len=ids.shape[1] + max_gen + 32, keep_ratio=args.keep_ratio, obs_window=args.snap_window, kernel_size=args.snap_kernel)
                 elif args.arm == "streaming":

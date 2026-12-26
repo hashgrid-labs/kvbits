@@ -1,0 +1,16 @@
+{
+ "model": "Llama-3.1-8B-Instruct",
+ "S": 32000,
+ "pair": "sector1536_long",
+ "bf16": {},
+ "kvbits": {
+  "75": {
+   "graph_ms": 1093.93,
+   "enc_amort_ms": 0.88,
+   "total_ms": 1094.81,
+   "tok_s": 68.5,
+   "mem_GB": 23.13,
+   "peak_allocated_GB": 23.274
+  }
+ }
+}

@@ -4,58 +4,39 @@
  "pair": "sector1536_long",
  "bf16": {},
  "kvbits": {
-  "149": {
-   "mem_GB": 21.96,
-   "peak_allocated_GB": 22.24
+  "163": {
+   "mem_GB": 22.51,
+   "peak_allocated_GB": 22.746
   },
-  "150": {
-   "mem_GB": 22.05,
-   "peak_allocated_GB": 22.332
-  },
-  "151": {
-   "mem_GB": 22.14,
-   "peak_allocated_GB": 22.423
-  },
-  "152": {
-   "mem_GB": 22.23,
-   "peak_allocated_GB": 22.515
-  },
-  "153": {
-   "mem_GB": 22.32,
-   "peak_allocated_GB": 22.606
-  },
-  "154": {
-   "mem_GB": 22.41,
-   "peak_allocated_GB": 22.698
-  },
-  "155": {
-   "mem_GB": 22.5,
-   "peak_allocated_GB": 22.789
-  },
-  "156": {
+  "164": {
    "mem_GB": 22.59,
-   "peak_allocated_GB": 22.881
+   "peak_allocated_GB": 22.833
   },
-  "157": {
+  "165": {
    "mem_GB": 22.68,
-   "peak_allocated_GB": 22.972
+   "peak_allocated_GB": 22.919
   },
-  "158": {
+  "166": {
    "mem_GB": 22.77,
-   "peak_allocated_GB": 23.063
+   "peak_allocated_GB": 23.006
   },
-  "159": {
-   "mem_GB": 22.86,
-   "peak_allocated_GB": 23.155
+  "167": {
+   "mem_GB": 22.85,
+   "peak_allocated_GB": 23.093
   },
-  "160": {
-   "mem_GB": 22.95,
-   "peak_allocated_GB": 23.246
+  "168": {
+   "mem_GB": 22.94,
+   "peak_allocated_GB": 23.18
   },
-  "161": {
+  "169": {
+   "mem_GB": 23.02,
+   "peak_allocated_GB": 23.266
+  },
+  "170": {
    "oom": "OOM",
    "stage": "capture and decode"
   }
  },
+ "decoder": "online_cuda",
  "probe": true
 }

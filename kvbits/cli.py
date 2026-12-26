@@ -59,7 +59,10 @@ def cmd_generate(args: argparse.Namespace) -> int:
         except TypeError:
             text = tok.apply_chat_template([{"role": "user", "content": text}], tokenize=False, add_generation_prompt=True)
     ids = tok(text, return_tensors="pt")["input_ids"].to(DEV)
-    cache = kvb.KVBitsCache(codec, max_len=max(args.max_len, ids.shape[1] + args.max_new_tokens + 64))
+    use_online = not getattr(args, "two_pass", False)
+    cache = kvb.KVBitsCache(codec, max_len=max(args.max_len, ids.shape[1] + args.max_new_tokens + 64), online=use_online)
+    if args.online and (cache.dec is None or cache.dec.online_mode != "cuda"):
+        raise RuntimeError("Fused CUDA decoder unavailable")
     torch.cuda.synchronize()
     t0 = time.time()
     with torch.no_grad():
@@ -91,6 +94,8 @@ def main(argv: list[str] | None = None) -> None:
     pg.add_argument("--prompt-file", default="")
     pg.add_argument("--max-new-tokens", type=int, default=128)
     pg.add_argument("--max-len", type=int, default=32768)
+    pg.add_argument("--online", action="store_true", help="Require the fused CUDA decoder")
+    pg.add_argument("--two-pass", action="store_true", help="Use the two-pass Triton decoder")
     pg.add_argument("--raw", action="store_true")
     pg.set_defaults(fn=cmd_generate)
 

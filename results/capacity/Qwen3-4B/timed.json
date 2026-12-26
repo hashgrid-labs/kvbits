@@ -4,13 +4,14 @@
  "pair": "sector1536_long",
  "bf16": {},
  "kvbits": {
-  "160": {
-   "graph_ms": 2572.5,
-   "enc_amort_ms": 2.46,
-   "total_ms": 2574.96,
-   "tok_s": 62.1,
-   "mem_GB": 22.95,
-   "peak_allocated_GB": 23.246
+  "169": {
+   "graph_ms": 1737.75,
+   "enc_amort_ms": 2.58,
+   "total_ms": 1740.33,
+   "tok_s": 97.1,
+   "mem_GB": 23.02,
+   "peak_allocated_GB": 23.266
   }
- }
+ },
+ "decoder": "online_cuda"
 }

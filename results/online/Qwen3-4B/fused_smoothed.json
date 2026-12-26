@@ -1,0 +1,132 @@
+{
+ "model": "Qwen3-4B",
+ "S": 32000,
+ "pair": "sector1536_long",
+ "bf16": {
+  "1": {
+   "ms": 53.84,
+   "tok_s": 18.6,
+   "mem_GB": 12.87
+  },
+  "2": {
+   "ms": 72.9,
+   "tok_s": 27.4,
+   "mem_GB": 17.59
+  },
+  "3": {
+   "ms": 90.86,
+   "tok_s": 33.0,
+   "mem_GB": 22.31
+  },
+  "4": {
+   "oom": "OOM"
+  }
+ },
+ "kvbits": {
+  "1": {
+   "graph_ms": 47.14,
+   "enc_amort_ms": 1.04,
+   "total_ms": 48.18,
+   "tok_s": 20.8,
+   "mem_GB": 8.69,
+   "peak_allocated_GB": 8.701
+  },
+  "2": {
+   "graph_ms": 58.1,
+   "enc_amort_ms": 1.03,
+   "total_ms": 59.13,
+   "tok_s": 33.8,
+   "mem_GB": 8.78,
+   "peak_allocated_GB": 8.787
+  },
+  "3": {
+   "graph_ms": 67.57,
+   "enc_amort_ms": 1.02,
+   "total_ms": 68.59,
+   "tok_s": 43.7,
+   "mem_GB": 8.86,
+   "peak_allocated_GB": 8.874
+  },
+  "4": {
+   "graph_ms": 76.03,
+   "enc_amort_ms": 1.0,
+   "total_ms": 77.03,
+   "tok_s": 51.9,
+   "mem_GB": 8.95,
+   "peak_allocated_GB": 8.961
+  },
+  "8": {
+   "graph_ms": 115.55,
+   "enc_amort_ms": 1.0,
+   "total_ms": 116.55,
+   "tok_s": 68.6,
+   "mem_GB": 9.29,
+   "peak_allocated_GB": 9.312
+  },
+  "16": {
+   "graph_ms": 195.18,
+   "enc_amort_ms": 1.01,
+   "total_ms": 196.18,
+   "tok_s": 81.6,
+   "mem_GB": 9.99,
+   "peak_allocated_GB": 10.022
+  },
+  "32": {
+   "graph_ms": 359.84,
+   "enc_amort_ms": 1.01,
+   "total_ms": 360.85,
+   "tok_s": 88.7,
+   "mem_GB": 11.38,
+   "peak_allocated_GB": 11.428
+  },
+  "64": {
+   "graph_ms": 670.15,
+   "enc_amort_ms": 1.04,
+   "total_ms": 671.19,
+   "tok_s": 95.4,
+   "mem_GB": 14.1,
+   "peak_allocated_GB": 14.197
+  },
+  "96": {
+   "graph_ms": 979.5,
+   "enc_amort_ms": 1.42,
+   "total_ms": 980.92,
+   "tok_s": 97.9,
+   "mem_GB": 16.83,
+   "peak_allocated_GB": 16.973
+  },
+  "128": {
+   "graph_ms": 1308.82,
+   "enc_amort_ms": 2.02,
+   "total_ms": 1310.83,
+   "tok_s": 97.6,
+   "mem_GB": 19.55,
+   "peak_allocated_GB": 19.736
+  },
+  "150": {
+   "graph_ms": 1599.21,
+   "enc_amort_ms": 2.18,
+   "total_ms": 1601.39,
+   "tok_s": 93.7,
+   "mem_GB": 21.43,
+   "peak_allocated_GB": 21.648
+  },
+  "160": {
+   "graph_ms": 1697.92,
+   "enc_amort_ms": 2.81,
+   "total_ms": 1700.73,
+   "tok_s": 94.1,
+   "mem_GB": 22.25,
+   "peak_allocated_GB": 22.486
+  },
+  "169": {
+   "graph_ms": 1759.82,
+   "enc_amort_ms": 2.8,
+   "total_ms": 1762.62,
+   "tok_s": 95.9,
+   "mem_GB": 23.02,
+   "peak_allocated_GB": 23.266
+  }
+ },
+ "decoder": "online_cuda"
+}

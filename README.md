@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>72× smaller LLM KV caches. Faster than <code>bf16</code> and 99.3% lossless.</strong><br />
-  Up to 160 simultaneous 32k contexts during decode on a single 24 GB GPU.
+  Up to 169 simultaneous 32k contexts during decode on a single 24 GB GPU.
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
 
 Long-context LLM inference is bottlenecked by the KV cache. On Qwen3-4B (36 layers), storing one token's keys and values in `bf16` takes **147 KB**, so a 24 GB GPU runs out of memory at just four concurrent 32k-token sequences (and at two on Llama-3.1-8B).
 
-**KVBits** compresses all layers' keys and values of a token **64–72×** into a single shared **2 KB `int4` code** ($r = 4{,}096$ values). A fused Triton kernel attends to it *directly*, never unpacking keys or values back to `bf16`. Each layer reads only a 1,536-coordinate cyclic slice (`g=256` global + `b=1,280` local ring-buffer sector), cutting per-layer memory traffic **2.67× below `bf16`** with zero approximation.
+**KVBits** compresses all layers' keys and values of a token **64–72×** into a single shared **2 KB `int4` code** ($r = 4{,}096$ values). A fused CUDA online-softmax kernel attends to it *directly*, never unpacking keys or values back to `bf16` and never materializing an attention score matrix. Each layer reads only a 1,536-coordinate cyclic slice (`g=256` global + `b=1,280` local ring-buffer sector, 768 B), reducing logical cache reads **2.67× below `bf16`** with zero approximation.
 
 ---
 
@@ -35,7 +35,7 @@ Long-context LLM inference is bottlenecked by the KV cache. On Qwen3-4B (36 laye
 | | StreamingLLM (4+444) | 2,064 B (71×) | 40.19 (70.1%) | — |
 | | SnapKV (448 tok, orthog.) | 2,064 B (71×) | 54.87 (95.7%) | — |
 | | KIVI-2 (`g=32, W=128`) | 27,648 B (5.3×) | 56.62 (98.8%) | — |
-| | **KVBits (2 KB/tok)** | **2,048 B (72×)** | **56.92 (99.32%)** | **85.0% (100% NIAH)** |
+| | **KVBits (2 KB/tok)** | **2,048 B (72×)** | **56.91 (99.30%)** | **85.0% (100% NIAH)** |
 | | **KVBits + SnapKV (50%)** | **1,024 B (144×)** | **56.95 (99.37%)** | — |
 | **Llama-3.1-8B-Instruct** | Exact `bf16` | 131,072 B (1×) | 59.08 (100%) | 82.5% |
 | | SnapKV (500 tok, orthog.) | 2,048 B (64×) | 57.24 (96.89%) | — |
@@ -45,10 +45,10 @@ Long-context LLM inference is bottlenecked by the KV cache. On Qwen3-4B (36 laye
 
 | Model | Exact `bf16` FlashDecoding | **KVBits (2 KB/tok)** | Speedup / Capacity |
 | :--- | :--- | :--- | :--- |
-| **Qwen3-4B** | `B=1`: 18.8 tok/s · `B=3`: 33.2 tok/s · `B=4` OOM | `B=1`: 20.4 tok/s · Peak 65.6 tok/s at `B=64` · **`B=160`**: 62.1 tok/s (22.95 GB) | **1.98×** peak · **53.3×** batch (5.12M tokens) |
-| **Llama-3.1-8B** | `B=1`: 13.0 tok/s · `B=2` OOM | `B=1`: 13.7 tok/s · **`B=75`**: 68.5 tok/s peak (23.13 GB) | **5.27×** peak · **75×** batch (2.40M tokens) |
+| **Qwen3-4B** | `B=1`: 18.6 tok/s · `B=3`: 33.0 tok/s · `B=4` OOM | `B=1`: 20.8 tok/s · Peak **97.9 tok/s** at `B=96` · **`B=169`**: 95.9 tok/s (23.02 GB) | **2.96×** peak · **56.3×** batch (5.41M tokens) |
+| **Llama-3.1-8B** | `B=1`: 13.0 tok/s · `B=2` OOM | `B=1`: 13.8 tok/s · Peak **102.0 tok/s** at `B=75` · **`B=79`**: 100.8 tok/s (23.14 GB) | **7.84×** peak · **79×** batch (2.53M tokens) |
 
-We timed CUDA Graph replay on populated caches and included amortized encoding for KVBits. Memory is the live PyTorch allocation before capture. We fixed a reference cycle that kept earlier batches in memory, then checked the decode limits in fresh processes. Qwen ran out of memory at 161 requests and Llama at 76. Prefill can require more memory. [Capacity runs and reproduction instructions](results/capacity/README.md).
+We timed CUDA Graph replay on populated caches at position 32,000 and included amortized 16-token block encoding for KVBits. Memory is the live PyTorch allocation before capture. Eliminating the $[B, H_q, S]$ score matrix with fused online softmax shrinks decoder buffers 22.7× at `B=160` (from 730.0 MB to 32.2 MB), lifting steady-state decode capacity from 160 to **169** requests on Qwen (OOM at 170) and from 75 to **79** on Llama (OOM at 80), confirmed in fresh processes. Simultaneous prefill can require more memory. [Capacity runs and reproduction instructions](results/capacity/README.md).
 
 Attending directly in code space is **7.9–9.0× faster** than reconstructing `K`/`V` per layer at the exact same 2 KB/token footprint.
 
@@ -72,7 +72,7 @@ Self-contained folded runtime codecs (`r=4096`, `r_layer=1536`, `g=256`, cyclic 
 
 | Base Model | Compression | Codec Size | LongBench (% `bf16`) | Hugging Face Hub | GitHub Release |
 | :--- | :---: | :---: | :---: | :--- | :--- |
-| `Qwen/Qwen3-4B` | 72× raw (2 KB/tok) | 453.8 MB | 56.92 (99.32%) | [`lucianbicsi/kvbits-qwen3-4b`](https://huggingface.co/lucianbicsi/kvbits-qwen3-4b) | [`kvbits_qwen3-4b_sector1536_r4096_folded.pt`](https://github.com/hashgrid-labs/kvbits/releases/download/v0.1.0/kvbits_qwen3-4b_sector1536_r4096_folded.pt) |
+| `Qwen/Qwen3-4B` | 72× raw (2 KB/tok) | 453.8 MB | 56.91 (99.30%) | [`lucianbicsi/kvbits-qwen3-4b`](https://huggingface.co/lucianbicsi/kvbits-qwen3-4b) | [`kvbits_qwen3-4b_sector1536_r4096_folded.pt`](https://github.com/hashgrid-labs/kvbits/releases/download/v0.1.0/kvbits_qwen3-4b_sector1536_r4096_folded.pt) |
 | `meta-llama/Llama-3.1-8B-Instruct` | 64× raw (2 KB/tok) | 403.4 MB | 58.39 (98.83%) | [`lucianbicsi/kvbits-llama-3.1-8b-instruct`](https://huggingface.co/lucianbicsi/kvbits-llama-3.1-8b-instruct) | [`kvbits_llama-3.1-8b-instruct_sector1536_r4096_folded.pt`](https://github.com/hashgrid-labs/kvbits/releases/download/v0.1.0/kvbits_llama-3.1-8b-instruct_sector1536_r4096_folded.pt) |
 
 ---

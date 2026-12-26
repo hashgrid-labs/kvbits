@@ -8,8 +8,8 @@
 //    (zero register spills and zero stack frame at R2 = 512 and 768).
 // 2. Single global/L2 read per CTA via 2-stage cp.async double-buffered shared memory Zp_smem[2][32][R2+16]:
 //    Each 32-token tile of packed uint8 codes is fetched once into shared memory and reused in-place for both
-//    Step 1 (Score GEMM: Z @ QT) and Step 2 (Value GEMM: P @ Z). Sibling head-group CTAs co-schedule on
-//    adjacent SMs and hit L4's 48 MB L2 cache, cutting DRAM reads to 1x Zp with zero [B, Hq, S] score buffer.
+//    Step 1 (Score GEMM: Z @ QT) and Step 2 (Value GEMM: P @ Z). Sibling head groups can reuse tiles via
+//    L2. No full [B, Hq, S] score tensor is allocated.
 // 3. Column-bijection swizzle in Step 2 (col = 32*gh + 4*j + sub):
 //    Turns 64 single-byte shared-memory loads into 16 bank-conflict-free 32-bit LDS.U32 loads unpacked via
 //    hardware __byte_perm (PRMT), and aligns epilogue global writes to 128-bit float4 vector stores.

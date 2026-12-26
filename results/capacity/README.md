@@ -1,35 +1,29 @@
-# L4 decode capacity
+# Fused CUDA decode capacity on a 24 GB NVIDIA L4
 
-We used one NVIDIA L4 with 22,566 MiB available at startup. Both models used
-bf16 weights, 32,000 tokens per sequence, the sector1536_long codec and the
-same Triton settings as the original throughput sweep. The GPU held synthetic
-cache contents. These tests establish steady-state decode capacity for this
-setup. Prefilling the same number of prompts simultaneously may need more memory.
+Each request starts with 32,000 cached tokens. Both models use bf16 weights,
+the sector1536_long codec and the fused CUDA decoder. Each probe builds a
+synthetic cache, warms up the model, captures and replays one decode step
+and encodes an evicted block. Prefilling an entire batch may need more memory.
 
-Run the following commands from the repository root with the model downloads
-and folded codecs available. Each output directory must be new.
+| Model | Sweep | Isolated success | Isolated OOM | Before capture (GB) | Peak allocated (GB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Qwen3-4B | 163–170 | 169 | 170 | 23.02 | 23.266 |
+| Llama-3.1-8B-Instruct | 76–80 | 79 | 80 | 23.14 | 23.256 |
+
+The sweep increments the batch by one. Separate processes repeat the last
+success and the first failure. A third process times the successful endpoint
+with the same 20-replay protocol as the main sweep, including amortized encode.
+Both failures occurred during graph capture or replay.
+
+Memory is measured in decimal GB. The pre-capture reading includes the benchmark's
+96 MiB L2 flush buffer. Peak allocation includes graph capture, decode and
+encoding. Both exclude allocations outside PyTorch's allocator.
+
+Run with local models and folded codecs, using a fresh directory per run.
 
 ```sh
-KVBITS_MODEL=Qwen3-4B PYTHONPATH=. python scripts/bench_capacity.py --start 149 --stop 166 --output-dir /tmp/qwen-capacity
-KVBITS_MODEL=Llama-3.1-8B-Instruct PYTHONPATH=. python scripts/bench_capacity.py --start 65 --stop 80 --output-dir /tmp/llama-capacity
+KVBITS_MODEL=Qwen3-4B PYTHONPATH=. python scripts/bench_capacity.py --online --start 163 --stop 174 --output-dir /tmp/qwen-capacity
+KVBITS_MODEL=Llama-3.1-8B-Instruct PYTHONPATH=. python scripts/bench_capacity.py --online --start 76 --stop 84 --output-dir /tmp/llama-capacity
 ```
 
-Each sweep increases batch size by one. A successful probe warms up the
-model, captures a CUDA graph, replays a decode step, and encodes a block.
-The isolated files repeat the last success and adjacent OOM in separate
-processes. The timed file repeats the successful endpoint in another process
-with the standard 20-replay timing protocol and amortized encode cost.
-
-`mem_GB` measures live PyTorch allocations before graph capture.
-`peak_allocated_GB` measures the PyTorch high-water mark over cache creation,
-capture, replay and encoding. Both use decimal GB and exclude allocations
-outside PyTorch's allocator.
-
-| Model | Sweep | Isolated success | Isolated OOM | Pre-capture GB | Peak allocated GB |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Qwen3-4B | 149–161 | 160 | 161 | 22.95 | 23.246 |
-| Llama-3.1-8B-Instruct | 65–76 | 75 | 76 | 23.13 | 23.274 |
-
-The first isolated Qwen failure surfaced as a CUDA graph instantiation
-out-of-memory error. After extending the error handler to record it, we
-repeated both isolated probes and the timed run with the same arguments.
+[Previous two-pass measurements](../two-pass/capacity/README.md) · [Throughput runs](../online/README.md)

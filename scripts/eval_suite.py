@@ -127,14 +127,16 @@ def make_tasks(tok, filler: torch.Tensor, ctx: int, per_task: int, instruct: boo
 
 
 @torch.no_grad()
-def run_eval(arm: str, pair: str, ctx: int, per_task: int, instruct: bool, max_len: int) -> dict[str, object]:
+def run_eval(arm: str, pair: str, ctx: int, per_task: int, instruct: bool, max_len: int, online: bool = False) -> dict[str, object]:
     kvb.register_attention()
     with gpu_lock():
         tok = AutoTokenizer.from_pretrained(MODEL)
         attn_impl = "kvbits" if arm == "kvbits" else "sdpa"
         model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=torch.bfloat16, attn_implementation=attn_impl).to(DEV).eval()
         codec = None
-        if arm == "kvbits":
+        if online:
+            codec = kvb.Codec.load(os.path.join(CACHE, "heal", f"{pair}_folded.pt"), device=DEV)
+        elif arm == "kvbits":
             sh_path = os.path.join(CACHE, "heal", "frame.pt")
             if not os.path.exists(sh_path):
                 sh_path = os.path.join(CACHE, "shared", "online_v4096_calib425984x32768p2_doc8192_decay1_frozen426k_warm.pt")
@@ -151,7 +153,9 @@ def run_eval(arm: str, pair: str, ctx: int, per_task: int, instruct: bool, max_l
                 x = ids[None].to(DEV)
                 kw: dict[str, object] = dict(max_new_tokens=max_new, do_sample=False, use_cache=True, pad_token_id=tok.eos_token_id)
                 if codec is not None:
-                    kw["past_key_values"] = kvb.KVBitsCache(codec, max_len=max(max_len, x.shape[1] + max_new + 64))
+                    kw["past_key_values"] = kvb.KVBitsCache(codec, max_len=max(max_len, x.shape[1] + max_new + 64), online=online)
+                    if online and kw["past_key_values"].dec.online_mode != "cuda":
+                        raise RuntimeError("Fused CUDA decoder unavailable")
                     out = model.generate(x, **kw)
                     gen = tok.decode(out[0, x.shape[1] :], skip_special_tokens=True).strip()
                 else:
@@ -192,8 +196,13 @@ def main() -> None:
     a.add_argument("--max-len", type=int, default=32_768)
     a.add_argument("--base", action="store_true", help="do not use chat template")
     a.add_argument("--tag", default="")
+    a.add_argument("--online", action="store_true", help="Require the fused CUDA decoder")
     o = a.parse_args()
-    res = run_eval(o.arm, o.pair, o.ctx, o.per_task, not o.base, o.max_len)
+    if o.online:
+        if o.arm != "kvbits":
+            a.error("--online requires --arm kvbits")
+        o.tag = "online" + ("_" + o.tag if o.tag else "")
+    res = run_eval(o.arm, o.pair, o.ctx, o.per_task, not o.base, o.max_len, o.online)
     os.makedirs(RESULTS, exist_ok=True)
     name = f"ruler_{o.arm}" + (f"_{o.pair}" if o.pair else "") + f"_ctx{o.ctx}" + (f"_{o.tag}" if o.tag else "")
     with open(os.path.join(RESULTS, f"{name}.json"), "w") as f:

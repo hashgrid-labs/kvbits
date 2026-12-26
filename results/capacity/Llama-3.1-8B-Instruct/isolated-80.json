@@ -1,0 +1,14 @@
+{
+ "model": "Llama-3.1-8B-Instruct",
+ "S": 32000,
+ "pair": "sector1536_long",
+ "bf16": {},
+ "kvbits": {
+  "80": {
+   "oom": "OOM",
+   "stage": "capture and decode"
+  }
+ },
+ "decoder": "online_cuda",
+ "probe": true
+}

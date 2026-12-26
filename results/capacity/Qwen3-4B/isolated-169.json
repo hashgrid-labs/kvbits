@@ -1,0 +1,14 @@
+{
+ "model": "Qwen3-4B",
+ "S": 32000,
+ "pair": "sector1536_long",
+ "bf16": {},
+ "kvbits": {
+  "169": {
+   "mem_GB": 23.02,
+   "peak_allocated_GB": 23.266
+  }
+ },
+ "decoder": "online_cuda",
+ "probe": true
+}

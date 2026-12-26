@@ -55,8 +55,8 @@ def _load_online_cuda(device: torch.device) -> tuple[ctypes.CDLL, str] | None:
     nvcc = shutil.which("nvcc") or ("/usr/local/cuda/bin/nvcc" if os.path.isfile("/usr/local/cuda/bin/nvcc") else None)
     if nvcc is None:
         return None
-    cache_dir = os.environ.get("KVBITS_CUDA_CACHE_DIR", "/tmp")
-    os.makedirs(cache_dir, exist_ok=True)
+    cache_dir = os.environ.get("KVBITS_CUDA_CACHE_DIR", os.path.expanduser("~/.cache/kvbits/cuda"))
+    os.makedirs(cache_dir, mode=0o700, exist_ok=True)
     so_path = os.path.join(cache_dir, f"libkvbits_online_{key}.so")
     meta_path = os.path.join(cache_dir, f"libkvbits_online_{key}.ptxas.txt")
     ptxas_log = ""
@@ -96,21 +96,16 @@ def _load_online_cuda(device: torch.device) -> tuple[ctypes.CDLL, str] | None:
 
 
 def _choose_online_splits(B: int, Hq: int, device: torch.device) -> int:
-    """Choose split count maximizing SM wave utilization while keeping partial U small at high batch capacity."""
+    """Choose split count minimizing wave-quantized scan + split-reduction cost while capping partial U."""
     sms = torch.cuda.get_device_properties(device).multi_processor_count if device.type == "cuda" else 58
     nhg = max(1, Hq // 16)
-    if nhg * B < sms:
-        return max(1, sms // (nhg * B))
-    if B > 96:
-        return 1
-    max_s = max(1, 256 // B)
-    best_s, best_eff = 1, 0.0
+    max_s = max(1, min(max(16, sms // nhg), 308 // B))
+    best_s, best_cost = 1, float("inf")
     for s in range(1, max_s + 1):
-        ctas = nhg * B * s
-        waves = triton.cdiv(ctas, sms)
-        eff = ctas / (waves * sms)
-        if eff > best_eff + 1e-6:
-            best_eff = eff
+        waves = triton.cdiv(nhg * B * s, sms)
+        cost = waves * (triton.cdiv(1000, s) + 2.0) + 0.20 * B * s
+        if cost < best_cost - 1e-6:
+            best_cost = cost
             best_s = s
     return best_s
 

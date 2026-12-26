@@ -1,0 +1,68 @@
+{
+ "model": "Qwen3-4B",
+ "S": 32000,
+ "pair": "sector1536_long",
+ "bf16": {
+  "1": {
+   "ms": 53.6,
+   "tok_s": 18.7,
+   "mem_GB": 12.87
+  },
+  "2": {
+   "ms": 72.61,
+   "tok_s": 27.5,
+   "mem_GB": 17.59
+  },
+  "3": {
+   "ms": 90.54,
+   "tok_s": 33.1,
+   "mem_GB": 22.31
+  },
+  "64": {
+   "oom": "OOM"
+  }
+ },
+ "kvbits": {
+  "1": {
+   "graph_ms": 48.33,
+   "enc_amort_ms": 1.06,
+   "total_ms": 49.39,
+   "tok_s": 20.2,
+   "mem_GB": 8.7,
+   "peak_allocated_GB": 8.705
+  },
+  "2": {
+   "graph_ms": 63.65,
+   "enc_amort_ms": 1.04,
+   "total_ms": 64.68,
+   "tok_s": 30.9,
+   "mem_GB": 8.79,
+   "peak_allocated_GB": 8.798
+  },
+  "3": {
+   "graph_ms": 79.4,
+   "enc_amort_ms": 0.99,
+   "total_ms": 80.39,
+   "tok_s": 37.3,
+   "mem_GB": 8.87,
+   "peak_allocated_GB": 8.889
+  },
+  "64": {
+   "graph_ms": 994.64,
+   "enc_amort_ms": 1.08,
+   "total_ms": 995.72,
+   "tok_s": 64.3,
+   "mem_GB": 14.34,
+   "peak_allocated_GB": 14.464
+  },
+  "150": {
+   "graph_ms": 2378.38,
+   "enc_amort_ms": 2.3,
+   "total_ms": 2380.68,
+   "tok_s": 63.0,
+   "mem_GB": 22.05,
+   "peak_allocated_GB": 22.332
+  }
+ },
+ "decoder": "two_pass"
+}
